@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import type { Passage } from './types.js';
 
 // Prompt injection defence, prompt layer (plan.md "Prompt injection"). Document text is
@@ -60,25 +61,13 @@ export function answerPrompt(question: string, wrappedPassages: string): string 
   return `Question: ${question}\n\n${wrappedPassages}`;
 }
 
-export const ANSWER_SCHEMA = {
-  type: 'object',
-  properties: {
-    claims: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          text: { type: 'string' },
-          passage_id: { type: 'string' },
-          quote: { type: 'string' },
-        },
-        required: ['text', 'passage_id', 'quote'],
-      },
-    },
-    missing: { type: ['string', 'null'] },
-  },
-  required: ['claims', 'missing'],
-};
+// Plain schemas (every field required, no size limits) so structured output accepts them
+// everywhere. The SDK closes every object. The quote check looks at each claim again anyway.
+export const ANSWER_SCHEMA = z.object({
+  claims: z.array(z.object({ text: z.string(), passage_id: z.string(), quote: z.string() })),
+  missing: z.string().nullable(),
+});
+export type AnswerReply = z.infer<typeof ANSWER_SCHEMA>;
 
 export function planSystem(nonce: string): string {
   return `You prepare a search for a follow-up question in a chat about the user's documents.
@@ -97,15 +86,11 @@ export function planPrompt(history: { question: string; claims: string[] }[], fo
   return `<history-${nonce}>\n${turns}\n</history-${nonce}>\n\nFollow-up question: ${followUp}`;
 }
 
-export const PLAN_SCHEMA = {
-  type: 'object',
-  properties: {
-    question: { type: 'string' },
-    queries: { type: 'array', items: { type: 'string' }, maxItems: 3 },
-  },
-  required: ['question', 'queries'],
-};
+export const PLAN_SCHEMA = z.object({
+  question: z.string(),
+  queries: z.array(z.string()), // ask.ts keeps the first 3
+});
 
-export function summariseQuestion(documentName: string): string {
-  return `Summarise the document "${documentName}": give its main points, in the order they appear.`;
-}
+// No document name here: names come from users, and this text sits outside the data tag.
+// Every passage shown already belongs to the one document being summarised.
+export const SUMMARISE_QUESTION = 'Summarise the document in the passages: give its main points, in the order they appear.';

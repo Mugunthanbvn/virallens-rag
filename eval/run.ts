@@ -23,8 +23,8 @@ async function api(path: string, init: RequestInit = {}): Promise<Response> {
   headers.set('X-Requested-With', 'fetch');
   if (cookie) headers.set('Cookie', cookie);
   const res = await fetch(`${BASE}${path}`, { ...init, headers });
-  const set = res.headers.get('set-cookie');
-  if (set) cookie = set.split(';')[0];
+  const set = res.headers.getSetCookie();
+  if (set.length) cookie = set.map((c) => c.split(';')[0]).join('; ');
   return res;
 }
 

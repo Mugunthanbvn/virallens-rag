@@ -24,7 +24,7 @@ export type CheckResult = { ok: true; quote: string } | { ok: false; reason: Dro
 
 export const MIN_QUOTE_WORDS = 4;
 
-const ZERO_WIDTH = /[­​-‏⁠﻿]/g;
+const ZERO_WIDTH = /[\u00AD\u200B-\u200F\u2060\uFEFF]/g; // soft hyphen, zero-width spaces and marks, BOM
 
 /** Normalise one code point. Whitespace becomes a single space; collapsing happens in the caller. */
 function normChar(ch: string, dropPipes: boolean): string {
@@ -82,13 +82,17 @@ function wordCount(normalisedQuote: string): number {
   return normalisedQuote.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 }
 
-/** Numbers in a text, written one way: "1,000" -> "1000", "5.0" -> "5", "05" -> "5". */
+/**
+ * Numbers in a text, written one way: "1,000" -> "1000", "5.0" -> "5", "05" -> "5".
+ * Digits of any script count (\p{Nd}), so "٥٠٠" in a claim must be in the quote too.
+ * Trailing zeros go only from 1-2 decimals ("5.50" -> "5.5"): "1.000" may mean one thousand.
+ */
 export function numbersIn(s: string): string[] {
-  const found = s.normalize('NFKC').match(/\d+(?:,\d{3})*(?:\.\d+)?/g) ?? [];
+  const found = s.normalize('NFKC').match(/\p{Nd}+(?:,\p{Nd}{3})*(?:\.\p{Nd}+)?/gu) ?? [];
   return found.map((n) => {
     let x = n.replace(/,/g, '');
-    if (x.includes('.')) x = x.replace(/0+$/, '').replace(/\.$/, '');
-    return x.replace(/^0+(?=\d)/, '');
+    if (/\.[0-9]{1,2}$/.test(x)) x = x.replace(/0+$/, '').replace(/\.$/, '');
+    return x.replace(/^0+(?=\p{Nd})/u, '');
   });
 }
 
@@ -173,23 +177,18 @@ export function cleanMissing(missing: unknown): string | null {
 
 export type CheckedClaim = { passageId: string; text: string; quote: string };
 
-export class ReplyFormatError extends Error {}
-
 /**
- * Check a whole AI reply `{ claims: [{ text, passage_id, quote }], missing }`.
- * A reply that isn't that shape at all throws; a single bad claim is just dropped.
+ * Check a whole AI reply. The provider has already matched it to ANSWER_SCHEMA, but each
+ * claim is checked again here so the quote check never depends on the AI library.
+ * A single bad claim is just dropped.
  */
 export function checkReply(
-  reply: unknown,
+  reply: { claims: readonly unknown[]; missing?: unknown },
   passages: Map<string, CheckPassage>,
 ): { claims: CheckedClaim[]; droppedCount: number; missing: string | null } {
-  if (!reply || typeof reply !== 'object' || !Array.isArray((reply as { claims?: unknown }).claims)) {
-    throw new ReplyFormatError('reply has no claims array');
-  }
-  const raw = (reply as { claims: unknown[] }).claims;
   const claims: CheckedClaim[] = [];
   let droppedCount = 0;
-  for (const c of raw) {
+  for (const c of reply.claims) {
     const { text, passage_id, quote } = (c ?? {}) as Record<string, unknown>;
     if (typeof text !== 'string' || typeof passage_id !== 'string' || typeof quote !== 'string' || !text.trim()) {
       droppedCount++;
@@ -202,5 +201,5 @@ export function checkReply(
     }
     claims.push({ passageId: passage_id.trim().toUpperCase(), text: text.trim(), quote: result.quote });
   }
-  return { claims, droppedCount, missing: cleanMissing((reply as { missing?: unknown }).missing) };
+  return { claims, droppedCount, missing: cleanMissing(reply.missing) };
 }

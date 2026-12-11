@@ -1,9 +1,11 @@
+import type { z } from 'zod';
 import { EMBEDDING_DIMENSIONS, normalise, type AIProvider, type EmbedPassage, type GenerateJsonArgs } from './provider.js';
 
 /**
  * Deterministic provider for tests and for running without a key.
  * Embeddings: hashed bag of words, so texts sharing words are close.
- * generateJson: answers come from `responder`, which tests replace.
+ * generateJson: answers come from `responder`, which tests replace. The reply is checked
+ * against the same schema as the real provider, so a wrong shape fails the same way.
  */
 export class FakeProvider implements AIProvider {
   responder: (args: GenerateJsonArgs) => unknown = () => {
@@ -14,12 +16,12 @@ export class FakeProvider implements AIProvider {
     return passages.map((p) => fakeEmbed(`${p.title} ${p.text}`));
   }
 
-  async embedQuery(query: string): Promise<number[]> {
-    return fakeEmbed(query);
+  async embedQueries(queries: string[]): Promise<number[][]> {
+    return queries.map(fakeEmbed);
   }
 
-  async generateJson<T>(args: GenerateJsonArgs): Promise<T> {
-    return (await this.responder(args)) as T;
+  async generateJson<S extends z.ZodType>(args: GenerateJsonArgs<S>): Promise<z.infer<S>> {
+    return args.schema.parse(await this.responder(args));
   }
 }
 

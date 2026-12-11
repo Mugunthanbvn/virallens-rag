@@ -6,7 +6,6 @@ import {
   GENERIC_MISSING,
   normalise,
   numbersIn,
-  ReplyFormatError,
   type CheckPassage,
 } from '../src/rag/quoteCheck.js';
 import { rrfMerge } from '../src/rag/search.js';
@@ -40,6 +39,13 @@ describe('normalise', () => {
 describe('numbersIn', () => {
   it('writes numbers one way', () => {
     expect(numbersIn('1,000 and 5.0 and 5.50 and 05 and 12,5')).toEqual(['1000', '5', '5.5', '5', '12', '5']);
+  });
+  it('strips trailing zeros only from one or two decimals', () => {
+    expect(numbersIn('5.00 and 10.0 and 0.50')).toEqual(['5', '10', '0.5']);
+    expect(numbersIn('1.000')).toEqual(['1.000']);
+  });
+  it('finds digits of any script', () => {
+    expect(numbersIn('The fee is ٥٠٠ dollars, or ५०० rupees')).toEqual(['٥٠٠', '५००']);
   });
 });
 
@@ -99,6 +105,26 @@ describe('checkClaim', () => {
       ok: false,
       reason: 'number_missing',
     });
+  });
+
+  it('does not treat "1.000" as "1"', () => {
+    const p = new Map([['P1', { kind: 'text' as const, body: 'The deposit is 1 dollar for each new member.' }]]);
+    expect(checkClaim({ text: 'The deposit is 1.000 dollars.', passageId: 'P1', quote: 'The deposit is 1 dollar' }, p)).toEqual({
+      ok: false,
+      reason: 'number_missing',
+    });
+  });
+
+  it('checks numbers written in other scripts', () => {
+    // Arabic-Indic digits in the claim, none in the quote
+    expect(check('The fee is ٥٠٠ dollars.', 'P1', 'Refunds are issued within 30 days')).toEqual({
+      ok: false,
+      reason: 'number_missing',
+    });
+    // Devanagari digits in the claim, ASCII in the quote: not the same writing, so dropped
+    expect(check('Refunds take ३० days.', 'P1', 'Refunds are issued within 30 days').ok).toBe(false);
+    const arabic = new Map([['P1', { kind: 'text' as const, body: 'الرسوم ٥٠٠ دولار في السنة لكل عضو' }]]);
+    expect(checkClaim({ text: 'الرسوم ٥٠٠ دولار', passageId: 'P1', quote: 'الرسوم ٥٠٠ دولار في' }, arabic).ok).toBe(true);
   });
 
   it('matches numbers written differently', () => {
@@ -170,11 +196,6 @@ describe('checkReply', () => {
     expect(r.claims).toEqual([{ passageId: 'P1', text: 'Refunds take 30 days.', quote: 'Refunds are issued within 30 days' }]);
     expect(r.droppedCount).toBe(3);
     expect(r.missing).toBe(GENERIC_MISSING);
-  });
-
-  it('throws on a reply without a claims array', () => {
-    expect(() => checkReply({ answer: 'yes' }, passages)).toThrow(ReplyFormatError);
-    expect(() => checkReply('yes', passages)).toThrow(ReplyFormatError);
   });
 });
 

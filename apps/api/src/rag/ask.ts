@@ -1,5 +1,5 @@
 import { getProvider } from '../ai/index.js';
-import type { AIProvider, GenerateJsonArgs } from '../ai/provider.js';
+import { type AIProvider } from '../ai/provider.js';
 import { config } from '../config.js';
 import { withAnon, withUser } from '../db/pool.js';
 import { HttpError } from '../lib/http.js';
@@ -12,10 +12,10 @@ import {
   PLAN_SCHEMA,
   planPrompt,
   planSystem,
-  summariseQuestion,
+  SUMMARISE_QUESTION,
   wrapPassages,
 } from './prompts.js';
-import { checkReply, ReplyFormatError } from './quoteCheck.js';
+import { checkReply } from './quoteCheck.js';
 import { hybridSearch, loadDocumentChunks, loadScope } from './search.js';
 import { emptyAnswer, type AnswerContent, type Claim, type Closest, type Passage, type Stage } from './types.js';
 
@@ -62,7 +62,7 @@ export class AiGate {
   }
 }
 
-/** An AI call failed or replied with something unusable. Saved as an 'error' answer. */
+/** An AI call failed, or its reply didn't match the schema. Saved as an 'error' answer. */
 class AiFailure extends Error {}
 
 async function callAi<T>(gate: AiGate, purpose: string, fn: () => Promise<T>): Promise<T> {
@@ -155,6 +155,7 @@ export type AnswerArgs = {
   history: HistoryTurn[];
   mode: AskMode;
   documentId?: string;
+  /** Not put in prompts: names come from users. Kept so callers can pass what startQuestion returns. */
   documentName?: string | null;
   gate: AiGate;
   onStage?: (stage: Stage) => void;
@@ -172,19 +173,15 @@ async function plan(
 ): Promise<{ question: string; queries: string[] }> {
   const nonce = newNonce();
   const reply = await callAi(gate, 'plan', () =>
-    provider.generateJson<unknown>({
+    provider.generateJson({
       system: planSystem(nonce),
       prompt: planPrompt(history, question, nonce),
       schema: PLAN_SCHEMA,
       purpose: 'plan',
     }),
   );
-  const r = (reply ?? {}) as { question?: unknown; queries?: unknown };
-  const standalone =
-    typeof r.question === 'string' && r.question.trim() ? r.question.trim().slice(0, config.limits.maxQuestionChars) : question;
-  const queries = Array.isArray(r.queries)
-    ? r.queries.filter((q): q is string => typeof q === 'string' && q.trim() !== '').map((q) => q.trim().slice(0, 300))
-    : [];
+  const standalone = reply.question.trim().slice(0, config.limits.maxQuestionChars) || question;
+  const queries = reply.queries.map((q) => q.trim().slice(0, 300)).filter((q) => q !== '');
   return { question: standalone, queries: [...new Set([standalone, ...queries.slice(0, 3)])] };
 }
 
@@ -200,7 +197,7 @@ function toClosest(p: Passage): Closest {
 
 /** Runs the answer pipeline after the user's message is saved. Returns the saved answer. */
 export async function answerQuestion(a: AnswerArgs): Promise<Message> {
-  const provider = await getProvider();
+  const provider = getProvider();
   const stage = a.onStage ?? (() => {});
   const scopeIds = a.mode === 'summarise' ? [a.documentId!] : a.chatDocumentIds;
   const scope = await withUser(a.userId, (db) => loadScope(db, scopeIds));
@@ -223,7 +220,7 @@ export async function answerQuestion(a: AnswerArgs): Promise<Message> {
       const loaded = await withUser(a.userId, (db) => loadDocumentChunks(db, a.userId, a.documentId!));
       passages = loaded.passages;
       content.partialRead = loaded.partialRead;
-      question = summariseQuestion(a.documentName ?? scope.searchable[0].name);
+      question = SUMMARISE_QUESTION;
     } else {
       let queries = [question];
       if (a.history.length > 0) {
@@ -231,10 +228,8 @@ export async function answerQuestion(a: AnswerArgs): Promise<Message> {
         ({ question, queries } = await plan(provider, a.gate, a.history, question));
       }
       stage('searching');
-      const embedded: { text: string; embedding: number[] }[] = [];
-      for (const q of queries) {
-        embedded.push({ text: q, embedding: await callAi(a.gate, 'embed', () => provider.embedQuery(q)) });
-      }
+      const vectors = await callAi(a.gate, 'embed', () => provider.embedQueries(queries));
+      const embedded = queries.map((text, i) => ({ text, embedding: vectors[i] }));
       passages = await withUser(a.userId, (db) => hybridSearch(db, a.userId, searchableIds, embedded));
     }
 
@@ -248,22 +243,18 @@ export async function answerQuestion(a: AnswerArgs): Promise<Message> {
     const numbered = passages.map((passage, i) => ({ id: `P${i + 1}`, passage }));
     const byId = new Map(numbered.map((n) => [n.id, n.passage]));
     const nonce = newNonce();
-    const args: GenerateJsonArgs = {
-      system: answerSystem(nonce),
-      prompt: answerPrompt(question, wrapPassages(numbered, nonce)),
-      schema: ANSWER_SCHEMA,
-      purpose: a.mode === 'summarise' ? 'summarise' : 'answer',
-    };
-    const reply = await callAi(a.gate, args.purpose, () => provider.generateJson<unknown>(args));
+    const purpose = a.mode === 'summarise' ? 'summarise' : 'answer';
+    const reply = await callAi(a.gate, purpose, () =>
+      provider.generateJson({
+        system: answerSystem(nonce),
+        prompt: answerPrompt(question, wrapPassages(numbered, nonce)),
+        schema: ANSWER_SCHEMA,
+        purpose,
+      }),
+    );
 
     stage('checking');
-    let checked;
-    try {
-      checked = checkReply(reply, byId);
-    } catch (err) {
-      if (err instanceof ReplyFormatError) throw new AiFailure('reply');
-      throw err;
-    }
+    const checked = checkReply(reply, byId);
     content.claims = checked.claims.map((c): Claim => {
       const p = byId.get(c.passageId)!;
       return {

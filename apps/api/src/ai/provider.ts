@@ -1,16 +1,17 @@
 // The only place the rest of the app learns about the AI. Swap providers here.
+import type { z } from 'zod';
 
 export interface EmbedPassage {
   title: string; // document name (+ heading)
   text: string;
 }
 
-export interface GenerateJsonArgs {
+export interface GenerateJsonArgs<S extends z.ZodType = z.ZodType> {
   system: string;
   /** User-turn text. Untrusted passages must already be wrapped as data by the caller. */
   prompt: string;
-  /** JSON schema the reply must follow. */
-  schema: Record<string, unknown>;
+  /** The reply must match this schema; providers validate it before returning. */
+  schema: S;
   /** A short name for logs and the fake provider, e.g. 'plan' or 'answer'. Never log content. */
   purpose: string;
 }
@@ -18,10 +19,10 @@ export interface GenerateJsonArgs {
 export interface AIProvider {
   /** One vector per passage, same order, length 768, normalised. */
   embedPassages(passages: EmbedPassage[]): Promise<number[][]>;
-  /** One vector for a search query, length 768, normalised. */
-  embedQuery(query: string): Promise<number[]>;
-  /** Returns the parsed JSON reply. Throws if the reply is not valid JSON. */
-  generateJson<T>(args: GenerateJsonArgs): Promise<T>;
+  /** One vector per search query, same order, length 768, normalised. One AI call. */
+  embedQueries(queries: string[]): Promise<number[][]>;
+  /** Returns the reply parsed and validated by `args.schema`. Throws if it doesn't match. */
+  generateJson<S extends z.ZodType>(args: GenerateJsonArgs<S>): Promise<z.infer<S>>;
 }
 
 export const EMBEDDING_DIMENSIONS = 768;

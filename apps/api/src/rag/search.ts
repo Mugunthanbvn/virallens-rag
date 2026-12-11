@@ -74,10 +74,15 @@ export async function vectorSearch(db: Db, userId: string, documentIds: string[]
   return rows.map(toPassage);
 }
 
+// Any word may match (OR), and ts_rank_cd puts passages with more of the words first.
+// websearch_to_tsquery would AND every word, stop words included, so plain questions
+// rarely matched. A query with no words gives NULL, which matches nothing.
+const ANY_WORD = `NULLIF(replace(plainto_tsquery('simple', $3)::text, ' & ', ' | '), '')::tsquery`;
+
 export async function keywordSearch(db: Db, userId: string, documentIds: string[], query: string) {
   const { rows } = await db.query<Row>(
-    `SELECT ${COLUMNS} ${LIVE_CHUNKS} AND c.tsv @@ websearch_to_tsquery('simple', $3)
-     ORDER BY ts_rank_cd(c.tsv, websearch_to_tsquery('simple', $3)) DESC, c.id LIMIT ${PER_LIST}`,
+    `SELECT ${COLUMNS} ${LIVE_CHUNKS} AND c.tsv @@ ${ANY_WORD}
+     ORDER BY ts_rank_cd(c.tsv, ${ANY_WORD}) DESC, c.id LIMIT ${PER_LIST}`,
     [userId, documentIds, query],
   );
   return rows.map(toPassage);
