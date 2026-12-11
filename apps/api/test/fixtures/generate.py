@@ -222,7 +222,18 @@ def policy_docx():
     doc.save(os.path.join(HERE, "policy.docx"))
 
 
+def encrypted_pdf():
+    """A password-protected PDF (must be refused at upload)."""
+    from reportlab.lib import pdfencrypt
+    enc = pdfencrypt.StandardEncryption("secret-password", canPrint=0)
+    c = canvas.Canvas(os.path.join(HERE, "encrypted.pdf"), pagesize=A4, encrypt=enc)
+    c.drawString(50, H - 80, "This file is locked.")
+    c.showPage()
+    c.save()
+
+
 if __name__ == "__main__":
+    encrypted_pdf()
     report_pdf()
     hidden_pdf()
     scanned_pdf()

@@ -24,7 +24,6 @@ export async function openPdf(bytes: Buffer | Uint8Array): Promise<PdfDocument> 
   const task = pdfjs.getDocument({
     data,
     verbosity: 0,
-    isEvalSupported: false, // never compile code from a PDF's fonts
     disableFontFace: true,
     useSystemFonts: false,
     standardFontDataUrl,
