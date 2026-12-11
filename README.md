@@ -4,26 +4,28 @@ Upload your own documents and ask questions in plain language. **Every statement
 
 ## Run it
 
-You need Docker and a Gemini API key.
+You need Docker and a key for an AI service with an OpenAI-compatible API (Anthropic, Gemini, OpenAI, OpenRouter, Ollama and others). Switching AI is a setting: a URL, a key and model names.
 
 ```bash
-cp .env.example .env        # then put your key in GEMINI_API_KEY
-docker compose up --build   # first run downloads the Docling image (~6.7 GB)
+cp .env.example .env        # then fill in AI_BASE_URL, AI_API_KEY, AI_MODEL and AI_EMBEDDING_*
+docker compose up --build   # first run downloads the Docling image (~6.7 GB); a one-off `migrate` container sets up the database first
 ```
 
 Open http://localhost:3000, sign up, upload a document and ask a question.
 
-> **Use a key from a Google project with billing enabled.** On Gemini's free tier, Google may use the content you send to improve its products, including human review. That would break the privacy promise below.
+> **Use paid keys.** On some free tiers (Gemini's, for one) the provider may use the content you send to improve its products, including human review. That would break the privacy promise below. Free tiers are also small: Gemini's allowed `gemini-4-hydrogen` only 20 requests a day. Local models through Ollama avoid both problems: nothing leaves the machine.
+>
+> Answers and search are set separately, because not every service has both: Anthropic has no embeddings. The demo uses Claude (`claude-opus-5-5`) for answers and Gemini (`gemini-embedding-2`, 768 dimensions) for search: about 3 to 8 s per answer. For fully local testing, point both at Ollama (`embeddinggemma` for search; `qwen3:8b` for answers, copied with a 16k context because Ollama's default 4k cuts longer prompts: `printf 'FROM qwen3:8b\nPARAMETER num_ctx 16384\n' > Modelfile && ollama create qwen3-8b-16k -f Modelfile`) and set `AI_REASONING_EFFORT=none`: about 20 s per answer on an M3 Pro.
 
 Without a key the app still runs (sign-up, uploads, reading files, search), but answers show "couldn't get an answer from the AI service".
 
-**Tests** (no key needed; they use a fake AI): start Postgres with pgvector and Docling, then `cd apps/api && TEST_DB=virallens_test npx vitest run`. 97 tests cover privacy between users, versions, deletion, the quote check and reading real files.
+**Tests** (no key needed; they use a fake AI): start Postgres with pgvector and Docling, then `cd apps/api && TEST_DB=virallens_test npx vitest run`. 129 tests cover privacy between users, versions, deletion, the quote check, hidden text and reading real files (3 need Docling running). The web app has `npm run lint -w apps/web`, which also blocks `dangerouslySetInnerHTML`.
 
 ## How it works
 
 ```
 Upload ─► check file ─► queue ─► Docling reads it ─► remove hidden text ─► split ─► embed ─► go live
-Ask    ─► (rewrite follow-up) ─► search (meaning + keywords) ─► Gemini answers with quotes
+Ask    ─► (rewrite follow-up) ─► search (meaning + keywords) ─► the AI answers with quotes
        ─► code checks every quote ─► save (only if the documents are unchanged) ─► show
 ```
 
@@ -31,8 +33,8 @@ Ask    ─► (rewrite follow-up) ─► search (meaning + keywords) ─► Gemi
 2. **Read.** [Docling](https://github.com/docling-project/docling) reads PDFs and Word files, including tables and scanned pages (OCR). TXT, Markdown and CSV are read directly.
 3. **Clean.** Hidden text (white, 1-point, off-page or invisible) is removed before anything reaches the AI, and the user is told where it was. PDFs are checked with pdf.js; Word files are checked by reading their XML for hidden, white or tiny text. Repeated headers and footers are dropped.
 4. **Split.** Text is split at headings, paragraphs and table rows (about 350 tokens per piece). A table row is never cut in half, and the header row is repeated in every piece of a table. Each piece carries a label (document, section, page) that is kept apart from its text.
-5. **Search.** Meaning search (Gemini embeddings, pgvector) and keyword search (Postgres full text) are merged by rank (reciprocal rank fusion). Only each document's current version is searched.
-6. **Answer.** Gemini gets the question and the passages, wrapped as data. It must reply with a list of claims, each with a passage ID and a word-for-word quote.
+5. **Search.** Meaning search (embeddings, pgvector) and keyword search (Postgres full text) are merged by rank (reciprocal rank fusion). Only each document's current version is searched.
+6. **Answer.** The AI gets the question and the passages, wrapped as data. It must reply with a list of claims, each with a passage ID and a word-for-word quote.
 7. **Check (in code, not AI).** A claim is shown only if:
    - its quote is really in the text of the passage it names (not the label)
    - the quote is at least 4 words, or a whole table cell or row
@@ -88,7 +90,7 @@ Ask    ─► (rewrite follow-up) ─► search (meaning + keywords) ─► Gemi
 1. **A real quote can be misread.** The AI might quote "refunds within 30 days" and claim "all items can be refunded", missing an exception. The quote is shown so the user can catch it, but code can't.
 2. **We prove where a claim came from, not that it's true.** A wrong figure in someone's document is quoted faithfully.
 3. **"Not found" isn't proof of absence.** Search can miss a passage, so the app says "not found in the parts I searched".
-4. **Text goes to Google** for embeddings and answers. A billed key is needed so it isn't used for training.
+4. **Text goes to the AI services:** passages to the answer service, and every piece of every document to the search service for embeddings. Paid keys are needed so it isn't used for training.
 5. **Reading errors.** OCR can misread a scanned number. Unclear pages are flagged, but not every error will be.
 6. **Removing a claim can change the meaning of the rest** of an answer.
 

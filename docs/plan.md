@@ -18,8 +18,9 @@ Read [requirements.md](requirements.md) first. This plan covers what to build, i
 | Choosing documents | Like NotebookLM: each chat has a checkbox list of documents, all ticked by default. Each document has a "Summarise" button | Users can narrow a question to the right documents, and "summarise this" always knows which document |
 | Same-name uploads | If a new upload's name looks like an existing document, ask "Is this a new version of …?" | Stops an old and a new copy both answering |
 | RAG framework | None. Our own pipeline | Privacy, versions, deletion and checking are the hard parts, and frameworks leave them to us. The brief also rules out ready-made products |
-| AI provider | Gemini for answers and embeddings, through one file | One key. Switching provider stays easy |
+| AI provider | Any OpenAI-compatible service, through the Vercel AI SDK (`ai` + `@ai-sdk/openai-compatible`), set by URL, key and model names. Answers and embeddings can use different services. Answers and embeddings are set separately, even when the service is the same. Local testing: Ollama with `qwen3:8b` for answers and `embeddinggemma` (768 dimensions) for embeddings | Switching AI is a setting, not code. Costs: provider-only extras are out of reach (Claude's automatic refusal fallback, Gemini's `store: false`), and structured output depends on each service's compatible API |
 | Database | Postgres with pgvector, holding files, text and vectors | One place to secure, and one delete removes everything |
+| Libraries | Use a standard package where one does the job: zod (config, requests, AI reply schemas), helmet, `@xmldom/xmldom` (Word XML), mdast/micromark (Markdown), `csv-parse`, TanStack Query (web data), Radix (menus, popovers), sonner (toasts), ESLint. Keep our own code where no package fits: the quote check, the job queue on Postgres, password hashing on `node:crypto`, the PDF hidden-text scan | Less code of our own to get wrong. The kept parts are the trust rules, or would need owner-level database access |
 
 The decision to defend hardest in the video: checking every quote against the document before showing it, and showing that quote to the user.
 
@@ -51,7 +52,7 @@ These rules work on any document, not just the test files.
 |---|---|
 | Hidden text (white, transparent, tiny, off the page) | Docling doesn't report text colour, so PDFs get a separate check in TypeScript with `pdfjs-dist`: find text drawn invisibly (render mode 3 without a page image), in white or near-white fill, under 3 points, or outside the page. Remove those strings from Docling's output before splitting. White text on a dark table header is fine, so only drop white text that isn't over a filled shape. If this can't be made reliable in the time box, flag the pages to the user instead of dropping text |
 | Scanned PDFs that were already OCR'd | Their text layer is invisible on purpose, sitting over a page image. Invisible text that lines up with a full-page image is a real text layer: keep it. Don't treat it as hidden text |
-| Invisible characters | In every file type, remove zero-width characters and Unicode "tag" characters. Remove HTML comments from Markdown. Test hidden text and comments in Word files |
+| Invisible characters | In every file type, remove every Unicode default-ignorable character (zero-width, tag characters, variation selectors). In Markdown, drop raw HTML (comments, hidden elements) and link definitions. Test hidden text and comments in Word files |
 | Repeated headers, footers and page numbers | A line that appears in the same spot on most pages is removed from the text, but kept for page labels |
 | Words broken across lines (`infor-` / `mation`) | Join them |
 | Tables that continue on the next page | If the column count and positions match the previous table, carry its header over and keep the first row as data |
@@ -94,7 +95,7 @@ Finding headings by font size and repeating table headers both depend on LitePar
 
 1. **Plan.** Rewrite follow-ups as standalone questions and produce a few search queries. Skip this call for the first question in a chat.
 2. **Search.** Run vector and keyword search, merge them with reciprocal rank fusion (k = 60), and keep about 20 pieces. For "summarise this", load the whole document if it fits a size limit. Otherwise say that only part of it was read.
-3. **Answer.** Gemini returns JSON: a list of claims, each with a passage ID and an exact quote, plus what is missing.
+3. **Answer.** The AI returns JSON: a list of claims, each with a passage ID and an exact quote, plus what is missing.
 4. **Check quotes in code.** Ignoring whitespace, letter case and table separators, each quote must appear in the **body** of the passage it names, not its label. Rules:
    - A quote must be at least 4 words, unless it is a whole table cell.
    - Every number in a claim must appear in its quote.
@@ -112,6 +113,7 @@ Rewritten follow-up questions are used only during the request and are never sto
 ### 7. Show
 
 - Each claim is shown with its quote right under it, and a source marker. Clicking the marker opens the passage with the quote highlighted. A page image with the highlight is added only if time allows.
+- **View document:** a document's menu opens its full text: the live version as the app read it, in reading order, as plain text, with headings and page numbers. Hidden text that was left out is not shown. From a passage, "Show in document" opens the same view at that passage. Pieces split from one long paragraph overlap by a sentence; the view removes the repeat. The original file is not served back: it could contain hidden text or active content.
 - If documents disagree, show both statements with their sources.
 - Show answers as plain text. Don't render links, images or HTML from model output.
 
@@ -123,10 +125,10 @@ Rewritten follow-up questions are used only during the request and are never sto
   - If the ID isn't set, no rows come back.
   - Sign-in and session lookups happen before the user is known, so they use small `SECURITY DEFINER` functions that return only what they must.
 - **Deleting an account** removes every document, chat and session, using the same rules as deleting a document.
-- **What lingers after a delete:** Postgres keeps deleted rows on disk until vacuum, and backups keep them longer. Google may keep request data for a short time. Say this in the README. Temporary files from LibreOffice and OCR are deleted as soon as each job ends, whether it succeeds or fails.
+- **What lingers after a delete:** Postgres keeps deleted rows on disk until vacuum, and backups keep them longer. The AI services may keep request data for a short time. Say this in the README. Temporary files from LibreOffice and OCR are deleted as soon as each job ends, whether it succeeds or fails.
 - **Sign-in:** email and password, `scrypt` hashes, and an HTTP-only session cookie. Store only a hash of the session token.
 - **Cross-site requests:** use same-site cookies and require a custom header on every change.
-- **Gemini:** set `store: false` on every call. Use a key with billing enabled (see "Free tier" below).
+- **AI services:** use paid keys (see "Free tier" below). No SDK error leaves `src/ai/`: they carry the request body, so they are replaced with an error type only.
 - **Logs:** never log document text, questions or answers.
 - **Limits:** cap sign-in attempts, daily questions, uploads, and the length of a question. Also set a global daily spending cap, because many sign-ups can get around per-user limits. Anyone can sign up and spend our credit.
 
@@ -227,6 +229,8 @@ result.output_text;
 - Model prices and free-tier limits differ between sources. Measure the real cost per question.
 - PaddleOCR in Node is usually more accurate than Tesseract, but the claims come from its own authors.
 
+**When the AI is busy (measured on a free Gemini key, December 2026):** `gemini-4-hydrogen` sometimes returned `503` "high demand" for a few seconds, and the free tier allowed it 5 requests a minute and 20 a day. The AI SDK's own retry (twice, 2 s then 4 s) is all the app does; if the call still fails, the user sees the plain "couldn't get an answer" error. No extra busy handling: one model, one error message.
+
 **Free tier:** Google's [terms](https://ai.google.dev/gemini/terms) allow it to use free-tier content to improve its products, including human review. Use a key with billing enabled for real documents, and say this in the README.
 
 **Not tested yet:** OCR quality and confidence scores, LibreOffice output for Word files, and Docling against LiteParse.
@@ -263,7 +267,7 @@ If time runs short, cut in this order: page images with highlights, the live lin
 
 - With no second check, a real quote can still be misread into a wrong claim. Showing the quote under each claim is the defence, and the evaluation must count how often it happens.
 - A wrong value in someone's document will be quoted faithfully. We prove where a claim came from, not that it's true.
-- Text used for indexing and answering goes to Google.
+- Text used for indexing and answering goes to the AI services (now Google for embeddings, Anthropic for answers).
 - Search can miss a passage, so "not found" doesn't prove that the answer isn't there. The wording shown to users must say so.
 - Removing one claim can change what the rest of an answer means.
 - Local OCR can misread scanned numbers. Unclear pages are flagged, but not every error will be.
@@ -277,15 +281,19 @@ Keep adding real examples here during the build. The submission needs one.
 - **Hidden-text rule:** the AI's rule "drop invisible text" would have deleted the whole text layer of scanned PDFs that were already OCR'd, because that layer is invisible on purpose. A second AI review of the plan caught it. The rule now keeps invisible text that lines up with a page image.
 - **Hidden-text test file:** the AI's first test PDF switched to invisible text without restoring the drawing state, so the "visible" control text was invisible too, and the test was checking the wrong thing. Dumping the raw PDF drawing commands caught it; the test file now resets the state after the hidden line.
 
+- **Gemini errors:** the AI's retry was one retry after 1.5 s, assuming busy errors are brief blips. In use, every question failed: `503` overloads lasted longer, and the free tier's `429`s asked for waits of 20 s to 13 hours. The user reported "it's not working"; testing the real calls found both. Now the app relies on the AI SDK's own retry and shows one plain error when it still fails.
+- **Local model speed and context:** the AI set up `qwen3:8b` on Ollama and called it working after one answer came back in 40 s. The user asked "is this maximum speed?" Measuring found two problems: the model "thinks" before every answer (2 s without, 9 to 20 s with), and Ollama ran it with a 4,096-token context while prompts were about 3,200 tokens, so longer ones were silently cut from the start, where the instructions are. Now `AI_REASONING_EFFORT` can turn thinking off, and local runs use a 16k-context copy of the model.
+- **Busy handling nobody asked for:** the AI added a busy error type, a busy message and a chain of fallback models. The user asked to remove "unnecessary complexity". Now there is one model and one plain error; the AI SDK's own retry is all that remains.
+
 ## Still to decide
 
-- **Blocking:** whether the Gemini key has billing enabled. Testers will upload real files. On the free tier, the privacy promise isn't true.
+- **Blocking:** whether the embedding key (Gemini) has billing enabled. Every document is sent to it. On the free tier, the privacy promise isn't true.
 - Whether to deploy a live link, and where.
 - The exact submission deadline.
 
 ## Starting a new session
 
 1. Read this file and `requirements.md`.
-2. Set `GEMINI_API_KEY` as an environment secret. Never commit it or paste it into a chat.
+2. Set the `AI_*` settings from `.env.example`; the keys are environment secrets. Never commit it or paste it into a chat.
 3. Check that Docker is available. If it isn't, run Postgres with pgvector directly for tests, and check the Docker Compose command on another machine before submitting.
 4. Start at step 1 of the build order.
