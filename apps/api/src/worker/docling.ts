@@ -45,6 +45,9 @@ export type DoclingResult = {
 /** Thrown with a message that is safe to show the user (no document text, no internals). */
 export class ParseError extends Error {}
 
+/** Docling itself is down: worth retrying later rather than failing the upload. */
+export class ReaderUnavailableError extends ParseError {}
+
 const TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
@@ -74,7 +77,7 @@ export async function convertWithDocling(bytes: Buffer, filename: string): Promi
     if (!res.ok) throw new Error(`docling submit ${res.status}`);
     taskId = ((await res.json()) as { task_id: string }).task_id;
   } catch {
-    throw new ParseError('The document reader is not available right now. Please try again later.');
+    throw new ReaderUnavailableError('The document reader is not available right now. Please try again later.');
   }
 
   for (;;) {

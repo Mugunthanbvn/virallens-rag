@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { withAnon, withUser } from '../db/pool.js';
 import { KIND_BY_MIME, type FileKind } from '../lib/files.js';
 import type { ParsedDocument } from './blocks.js';
-import { convertWithDocling, ParseError } from './docling.js';
+import { convertWithDocling, ParseError, ReaderUnavailableError } from './docling.js';
 import { doclingToBlocks } from './fromDocling.js';
 import { scanPdf } from './hiddenText.js';
 import { parseCsv, parseMd, parseTxt } from './plaintext.js';
@@ -143,7 +143,7 @@ async function goLive(job: Job, loaded: Loaded, parsed: ParsedDocument, pieces: 
  * Processes one claimed job. Exported for tests, which split claim and processing to
  * simulate a newer upload arriving while an older one is being read.
  */
-export async function processJob(job: Job): Promise<'ready' | 'replaced' | 'failed' | 'gone'> {
+export async function processJob(job: Job): Promise<'ready' | 'replaced' | 'failed' | 'gone' | 'retry'> {
   const loaded = await loadJob(job);
   if (!loaded) return 'gone';
   let parsed: ParsedDocument;
@@ -155,6 +155,16 @@ export async function processJob(job: Job): Promise<'ready' | 'replaced' | 'fail
     if (!pieces.length) throw new ParseError('No readable text was found in this file.');
     vectors = await embed(pieces);
   } catch (err) {
+    if (err instanceof ReaderUnavailableError && loaded.attempts < 3) {
+      // Leave it claimed with a short lease, so jobs_claim picks it up again in a minute.
+      await withUser(job.user_id, (db) =>
+        db.query(
+          "UPDATE document_versions SET lease_until = now() + interval '1 minute' WHERE id = $1 AND status = 'processing' AND attempts = $2",
+          [job.version_id, loaded.attempts],
+        ),
+      );
+      return 'retry';
+    }
     // Only plain-language messages reach the user; never a stack trace or document text.
     const message = err instanceof ParseError ? err.message : 'This file could not be processed. Please try uploading it again.';
     if (!(err instanceof ParseError)) console.error('worker: job failed', job.version_id, err instanceof Error ? err.name : 'unknown');

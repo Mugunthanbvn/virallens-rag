@@ -32,7 +32,7 @@ Supported files: PDF, DOCX, TXT, MD and CSV, up to 25 MB.
 1. **Check.** Size, the real file type from its contents (not the name), a page limit (300 pages), and the user's daily limits. Reject password-protected and broken files with a clear message.
 2. **Save.** Store the file bytes in Postgres, create a `document_versions` row with status `queued`, set it as the document's `latest_version_id`, and reply at once. The user sees "Processing".
 3. **New version?** If the user clicked "Upload new version", clear the document's `live_version_id` in the same transaction.
-4. **Background job.** A worker claims a job in a short transaction: it picks a row with `FOR UPDATE SKIP LOCKED` and sets `lease_until` (for example, now plus 10 minutes). The parsing itself runs outside that transaction, so it never blocks a delete. A job whose `lease_until` has passed can be claimed again, up to three times. The worker runs with the job's user ID set, like a user request.
+4. **Background job.** A worker claims a job in a short transaction: it picks a row with `FOR UPDATE SKIP LOCKED` and sets `lease_until` (now plus 15 minutes, longer than Docling's 10-minute limit). The parsing itself runs outside that transaction, so it never blocks a delete. A job whose `lease_until` has passed can be claimed again, up to three times. The worker runs with the job's user ID set, like a user request.
 5. **Hostile files.** Docling runs in its own container with a time limit, as a non-root user, and the API reaches it only over the internal network.
 
 ### 2. Read
@@ -74,7 +74,7 @@ Special cases:
 | No headings at all | Group paragraphs up to the size limit. The label uses the page number instead of a heading |
 | Small table | Keep it whole in one piece |
 | Large table | Split by rows, never inside a row. Repeat the header row in every piece |
-| CSV | Each row becomes `column: value` lines, with the file name and header repeated in each piece. Very wide rows may become a piece of their own |
+| CSV | Treated as a table: header line, then one row per line with cells joined by ` | `. The header is repeated in every piece |
 | Lists | Keep the line that introduces the list with its items |
 | Very short document | One piece |
 
@@ -275,6 +275,7 @@ Keep adding real examples here during the build. The submission needs one.
 - **Scanned pages:** the AI's first plan sent every scanned page to Gemini. The developer questioned the cost and asked why OCR wasn't used. The plan now uses free local OCR.
 - **One parser for all files:** the AI's plan used three tools (LiteParse, mammoth, a separate OCR library). The developer asked whether one tool could do it. LiteParse's own docs show it reads Office files and runs OCR itself.
 - **Hidden-text rule:** the AI's rule "drop invisible text" would have deleted the whole text layer of scanned PDFs that were already OCR'd, because that layer is invisible on purpose. A second AI review of the plan caught it. The rule now keeps invisible text that lines up with a page image.
+- **Hidden-text test file:** the AI's first test PDF switched to invisible text without restoring the drawing state, so the "visible" control text was invisible too, and the test was checking the wrong thing. Dumping the raw PDF drawing commands caught it; the test file now resets the state after the hidden line.
 
 ## Still to decide
 

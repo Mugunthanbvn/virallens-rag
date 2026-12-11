@@ -221,6 +221,25 @@ describe('versions', () => {
   });
 });
 
+describe('worker failures', () => {
+  it('keeps a PDF queued for retry when the document reader is down', async () => {
+    const saved = config.doclingUrl;
+    config.doclingUrl = 'http://127.0.0.1:9'; // nothing listens here
+    try {
+      const { agent } = await signedInAgent('a@example.com');
+      const res = await upload(agent, 'hidden.pdf', readFileSync(join(fixtures, 'hidden.pdf')));
+      expect(await processNextJob()).toBe(true);
+      const [v] = await ownerQuery(
+        "SELECT status, attempts, error, lease_until < now() + interval '2 minutes' AS short_lease FROM document_versions WHERE id = $1",
+        [res.body.document.latest.id],
+      );
+      expect(v).toEqual({ status: 'processing', attempts: 1, error: null, short_lease: true });
+    } finally {
+      config.doclingUrl = saved;
+    }
+  });
+});
+
 describe('deletion', () => {
   it('removes the document, versions, chunks, links, and blanks answers that used it', async () => {
     const { agent, user } = await signedInAgent('a@example.com');
