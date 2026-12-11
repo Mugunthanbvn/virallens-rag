@@ -1,4 +1,4 @@
-import { openPdf, pdfjs } from '../lib/pdf.js';
+import { closePdf, openPdf, pdfjs } from '../lib/pdf.js';
 
 /**
  * Finds text a reader can't see in a PDF, so it never reaches the AI (prompt injection
@@ -240,7 +240,7 @@ export async function scanPdf(bytes: Buffer): Promise<PageScan[]> {
       page.cleanup();
     }
   } finally {
-    await doc.destroy();
+    await closePdf(doc);
   }
   return result;
 }

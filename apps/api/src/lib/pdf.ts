@@ -44,6 +44,11 @@ export async function pdfPageCount(bytes: Buffer): Promise<number> {
   try {
     return doc.numPages;
   } finally {
-    await doc.destroy();
+    await closePdf(doc);
   }
+}
+
+/** Frees the worker-side memory pdfjs holds for a document. */
+export async function closePdf(doc: PdfDocument): Promise<void> {
+  await doc.loadingTask.destroy().catch(() => {});
 }
