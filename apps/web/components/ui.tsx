@@ -175,9 +175,11 @@ export function MenuButton({
   label,
   items,
   align = 'right',
+  up = false,
   buttonClassName,
   children,
 }: {
+  up?: boolean;
   label: string;
   items: { label: string; onSelect: () => void; danger?: boolean; disabled?: boolean; hint?: string }[];
   align?: 'left' | 'right';
@@ -218,7 +220,7 @@ export function MenuButton({
       </summary>
       <div
         role="menu"
-        className={`absolute z-30 mt-1 min-w-48 overflow-hidden rounded-lg border border-stone-200 bg-white py-1 shadow-lg ${align === 'right' ? 'right-0' : 'left-0'}`}
+        className={`absolute z-30 ${up ? 'bottom-full mb-1' : 'mt-1'} min-w-48 overflow-hidden rounded-lg border border-stone-200 bg-white py-1 shadow-lg ${align === 'right' ? 'right-0' : 'left-0'}`}
       >
         {items.map((item) => (
           <button

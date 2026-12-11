@@ -103,6 +103,8 @@ export function splitBody(body: string): BodyBlock[] {
   };
 
   for (const line of lines) {
+    // A markdown rule row ("|---|---|") under a header row belongs to the table.
+    if (tableBuf.length && line.text.includes('|') && isRuleLine(line.text)) continue;
     if (isTableLine(line.text)) {
       flushText();
       if (isRuleLine(line.text)) continue;

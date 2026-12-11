@@ -598,6 +598,7 @@ export function AppShell() {
         <MenuButton
           label="Account"
           align="right"
+          up
           items={[
             { label: 'Sign out', onSelect: () => void signOut() },
             { label: 'Delete account…', onSelect: () => setConfirm({ kind: 'delete-account' }), danger: true },
@@ -676,6 +677,7 @@ export function AppShell() {
 
       <Modal
         open={versionQuestion != null}
+        wide
         onClose={() => versionQuestion?.resolve('cancel')}
         title={
           versionQuestion

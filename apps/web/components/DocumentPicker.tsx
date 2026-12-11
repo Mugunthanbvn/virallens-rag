@@ -61,6 +61,9 @@ export function DocumentPicker({
           ? 'No documents chosen'
           : `${tickedCount} of ${allIds.length} documents`;
 
+  const shortSummary =
+    documents.length === 0 ? 'None' : allTicked ? `All (${allIds.length})` : `${tickedCount} of ${allIds.length}`;
+
   return (
     <details ref={ref} className="relative">
       <summary
@@ -72,7 +75,8 @@ export function DocumentPicker({
         } ${disabled ? 'pointer-events-none opacity-50' : ''}`}
       >
         <Icon.Docs className="h-3.5 w-3.5 text-stone-500" />
-        <span className="max-w-[9rem] truncate sm:max-w-none">{summary}</span>
+        <span className="hidden sm:inline">{summary}</span>
+        <span className="sm:hidden">{shortSummary}</span>
         <Icon.ChevronDown className="h-3.5 w-3.5 text-stone-400" />
       </summary>
       <div className="absolute right-0 z-30 mt-1 w-[min(20rem,calc(100vw-2rem))] rounded-lg border border-stone-200 bg-white shadow-lg">

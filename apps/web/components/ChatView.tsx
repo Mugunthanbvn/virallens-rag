@@ -64,7 +64,7 @@ export function ChatView(props: Props) {
 
   return (
     <section className="flex min-w-0 flex-1 flex-col bg-white md:rounded-none" aria-label="Chat">
-      <header className="flex items-center gap-2 border-b border-stone-200 px-3 py-2.5 sm:px-5">
+      <header className="flex min-h-[3.25rem] items-center gap-2 border-b border-stone-200 px-3 py-2 sm:px-5">
         <button
           type="button"
           onClick={onOpenDrawer}
@@ -187,8 +187,9 @@ const STAGES: { key: Stage; label: string }[] = [
 ];
 
 function Progress({ stage }: { stage: Stage | null }) {
-  const current = stage ? STAGES.findIndex((s) => s.key === stage) : -1;
-  const label = current >= 0 ? STAGES[current].label : 'Sending your question';
+  // Before the first stage line arrives, show the first step as under way.
+  const current = stage ? STAGES.findIndex((s) => s.key === stage) : 0;
+  const label = stage ? STAGES[current].label : 'Sending your question';
   return (
     <div className="rounded-lg border border-stone-200 bg-stone-50/70 px-4 py-3">
       <p className="sr-only" role="status">
@@ -316,7 +317,7 @@ function Composer({
             disabled={disabled && !busy}
             placeholder={blockedReason && disabled ? blockedReason : 'Ask a question…'}
             aria-describedby={`${id}-help`}
-            className="max-h-[200px] min-h-[2.25rem] flex-1 resize-none bg-transparent py-1.5 text-base leading-6 text-stone-900 placeholder:text-stone-400 focus:outline-none disabled:cursor-not-allowed sm:text-[15px]"
+            className="max-h-[200px] min-h-[2.25rem] flex-1 resize-none bg-transparent py-1.5 text-base leading-6 text-stone-900 placeholder:text-stone-400 focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed sm:text-[15px]"
           />
           <button
             type="submit"
@@ -327,10 +328,12 @@ function Composer({
             {busy ? <Spinner className="h-4 w-4" /> : <Icon.Send className="h-4 w-4" />}
           </button>
         </div>
-        <p id={`${id}-help`} className="mt-1.5 flex justify-between gap-3 text-xs text-stone-500">
-          <span className={blockedReason && !disabled ? 'text-amber-800' : ''}>
-            {blockedReason && !disabled ? blockedReason : 'Answers come only from your documents, with the quotes to prove it.'}
-          </span>
+        <p id={`${id}-help`} className="mt-1.5 flex justify-between gap-3 text-xs text-stone-500 empty:hidden">
+          {blockedReason && !disabled ? (
+            <span className="text-amber-800">{blockedReason}</span>
+          ) : (
+            <span className="hidden sm:inline">Answers come only from your documents, with the quotes to prove it.</span>
+          )}
           {text.length > MAX_QUESTION - 200 && (
             <span className={`shrink-0 tabular-nums ${tooLong ? 'font-medium text-red-700' : ''}`}>
               {text.length}/{MAX_QUESTION}
