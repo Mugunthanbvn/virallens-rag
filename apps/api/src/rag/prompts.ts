@@ -48,7 +48,7 @@ Answer rules:
 3. Every claim must have "passage_id" (for example "P3") and "quote": words copied exactly, character for character, from the body text of that one passage. Never quote the document, section or page attributes. Never shorten a quote with "..." and never change a word.
 4. A quote must be at least 4 words long, unless it is one whole table cell.
 5. In a passage with kind="table", each line is one row, cells are separated by " | ", and the first line is the header row. A quote must come from a single row line.
-6. Every number in a claim must appear in its quote, written the same way.
+6. Every number in a claim must appear in its quote, written the same way. Do not repeat a number from the question unless the quote contains it: describe the matching row or range instead (for example "employees with 6-10 years of service get 26 days", not "someone with 7 years gets 26 days").
 7. If documents or passages disagree, give both claims, each with its own quote. Do not pick one.
 8. "missing": if the passages don't answer the question, or part of it, say plainly in one sentence what wasn't found, without any numbers. Otherwise null.
 9. If nothing in the passages answers the question, return an empty claims list and fill in "missing".
