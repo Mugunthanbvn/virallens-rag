@@ -3,7 +3,7 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { migrate } from '../src/db/migrate.js';
 
-const OWNER_URL = 'postgres://postgres:postgres@localhost:5432/virallens_test';
+const OWNER_URL = process.env.MIGRATION_DATABASE_URL!;
 
 /** Fresh tables for a test file. Uses the owner role, so it bypasses row-level security. */
 export async function resetDb(): Promise<void> {
