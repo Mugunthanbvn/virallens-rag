@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import type { AssistantMessage, Chat, Document, Message, Stage } from '@/lib/api';
+import { FILE_LIMITS_TEXT } from '@/lib/files';
 import { Answer, type SourceTarget } from './Answer';
 import { DocumentPicker } from './DocumentPicker';
 import { Button, Icon, Spinner } from './ui';
@@ -238,7 +239,7 @@ function EmptyNoDocuments({ onUploadClick }: { onUploadClick: () => void }) {
       <Button variant="primary" className="mt-5" onClick={onUploadClick}>
         <Icon.Upload className="h-4 w-4" /> Upload a document
       </Button>
-      <p className="mt-3 text-xs text-stone-500">PDF, DOCX, TXT, MD or CSV · up to 25 MB · or drop files anywhere</p>
+      <p className="mt-3 text-xs text-stone-500">{FILE_LIMITS_TEXT} · or drop files anywhere</p>
     </div>
   );
 }

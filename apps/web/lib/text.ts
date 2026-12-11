@@ -21,6 +21,18 @@ export function sourceText(
   return s;
 }
 
+/** The parts of a label ("Doc > Heading > Sub"), without the document name itself. */
+export function labelParts(label: string, documentName: string): string[] {
+  return label
+    .split(/\s+(?:›|>|»|\/)\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .filter((p, i) => !(i === 0 && p === documentName));
+}
+
+/** True for a label part that only names a page, like "Page 4" or "p. 4". */
+export const isPagePart = (p: string) => /\bp(p)?\.?\s*\d/i.test(p) || /\bpage\s*\d/i.test(p);
+
 export type Range = { start: number; end: number };
 
 /**
@@ -47,15 +59,20 @@ function normalise(text: string): { norm: string; map: number[] } {
     if (ch === '‘' || ch === '’') ch = "'";
     else if (ch === '“' || ch === '”') ch = '"';
     else if (ch === '–' || ch === '—') ch = '-';
-    else if (ch === ' ') ch = ' ';
     norm += ch;
     map.push(i);
   }
   return { norm, map };
 }
 
-/** Finds `quote` inside `body`, ignoring case, whitespace and table separators. */
+/**
+ * Finds `quote` inside `body`. The API returns the quote exactly as it appears in the text, so
+ * an exact match comes first; ignoring case, whitespace and table separators is the fallback.
+ */
 export function findQuote(body: string, quote: string): Range | null {
+  if (!quote.trim()) return null;
+  const exact = body.indexOf(quote);
+  if (exact !== -1) return { start: exact, end: exact + quote.length };
   const q = normalise(quote).norm;
   if (!q) return null;
   const { norm, map } = normalise(body);

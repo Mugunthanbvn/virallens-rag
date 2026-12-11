@@ -1,6 +1,8 @@
 // Typed client for the API described in docs/api.md.
 // All calls go to /api on this origin (Next.js rewrites them to Express).
 
+import { FILE_TYPES_TEXT, MAX_FILE_MB } from './files';
+
 export type User = { id: string; email: string };
 
 export type NoticeKind = 'hidden_text' | 'ocr_unclear' | 'chart_not_read' | 'partial';
@@ -37,6 +39,21 @@ export type Chunk = {
   pageStart: number | null;
   pageEnd: number | null;
   isLive: boolean;
+};
+
+export type DocumentSection = {
+  chunkId: string;
+  label: string;
+  kind: 'text' | 'table';
+  body: string;
+  pageStart: number | null;
+  pageEnd: number | null;
+};
+
+export type DocumentText = {
+  document: { id: string; name: string; versionNo: number; pageCount: number | null };
+  sections: DocumentSection[];
+  partial: boolean;
 };
 
 export type Chat = { id: string; title: string; documentIds: string[] | null; createdAt: string };
@@ -131,8 +148,8 @@ function defaultMessage(status: number): string {
   if (status === 401) return 'Please sign in again.';
   if (status === 403) return 'That request was blocked.';
   if (status === 404) return 'That item no longer exists.';
-  if (status === 413) return 'That file is too large. The limit is 25 MB.';
-  if (status === 415) return 'That file type is not supported. Use PDF, DOCX, TXT, MD or CSV.';
+  if (status === 413) return `That file is too large. The limit is ${MAX_FILE_MB} MB.`;
+  if (status === 415) return `That file type is not supported. Use ${FILE_TYPES_TEXT}.`;
   if (status === 429) return "You've reached a limit. Please try again later.";
   if (status === 503) return 'The service is busy right now. Please try again later.';
   if (status >= 500) return 'Something went wrong on our side. Please try again.';
@@ -203,6 +220,8 @@ export const api = {
     request<{ document: Document }>(`/api/documents/${enc(documentId)}/rollback`, { method: 'POST' }),
   deleteDocument: (documentId: string) =>
     request<void>(`/api/documents/${enc(documentId)}`, { method: 'DELETE' }),
+  getDocumentText: (documentId: string, signal?: AbortSignal) =>
+    request<DocumentText>(`/api/documents/${enc(documentId)}/text`, { signal }),
   getChunk: (chunkId: string, signal?: AbortSignal) =>
     request<{ chunk: Chunk }>(`/api/chunks/${enc(chunkId)}`, { signal }),
 
@@ -220,19 +239,13 @@ export const api = {
    * line and resolves when the stream ends. Throws ApiError if the request is refused
    * (limits, validation) or the connection drops before a `done` or `error` line.
    */
-  async sendMessage(
-    chatId: string,
-    body: SendMessageBody,
-    onEvent: (e: StreamEvent) => void,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  async sendMessage(chatId: string, body: SendMessageBody, onEvent: (e: StreamEvent) => void): Promise<void> {
     const res = await send(
       `/api/chats/${enc(chatId)}/messages`,
       {
         method: 'POST',
         headers: { ...headersFor('POST', true), Accept: 'application/x-ndjson' },
         body: JSON.stringify(body),
-        signal,
       },
       true,
     );
@@ -269,9 +282,8 @@ export const api = {
       }
       buffer += decoder.decode();
       handleLine(buffer);
-    } catch (e) {
-      if ((e as Error)?.name === 'AbortError') throw e;
-      if (!finished) throw new ApiError(0, 'stream_lost', 'The connection was lost before the answer was ready.');
+    } catch {
+      // The connection dropped. That only matters if the answer hadn't finished (below).
     }
     if (!finished) throw new ApiError(0, 'stream_lost', 'The connection was lost before the answer was ready.');
   },

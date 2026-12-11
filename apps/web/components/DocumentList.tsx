@@ -12,10 +12,6 @@ export function docStatus(d: Document): DocStatus {
   return d.live ? 'ready' : 'processing';
 }
 
-export function isSearchable(d: Document): boolean {
-  return docStatus(d) === 'ready' && d.live != null;
-}
-
 export function StatusBadge({ status }: { status: DocStatus }) {
   const styles = {
     processing: 'bg-sky-50 text-sky-800 ring-sky-200',
@@ -36,12 +32,13 @@ type Props = {
   uploading: { key: string; name: string; versionOf: string | null }[];
   busyIds: Set<string>;
   onNewVersion: (d: Document) => void;
+  onView: (d: Document) => void;
   onSummarise: (d: Document) => void;
   onDelete: (d: Document) => void;
   onRollback: (d: Document) => void;
 };
 
-export function DocumentList({ documents, uploading, busyIds, onNewVersion, onSummarise, onDelete, onRollback }: Props) {
+export function DocumentList({ documents, uploading, busyIds, onNewVersion, onView, onSummarise, onDelete, onRollback }: Props) {
   const newUploads = uploading.filter((u) => !u.versionOf);
   return (
     <ul className="space-y-1">
@@ -58,6 +55,7 @@ export function DocumentList({ documents, uploading, busyIds, onNewVersion, onSu
           doc={d}
           busy={busyIds.has(d.id) || uploading.some((u) => u.versionOf === d.id)}
           onNewVersion={onNewVersion}
+          onView={onView}
           onSummarise={onSummarise}
           onDelete={onDelete}
           onRollback={onRollback}
@@ -71,16 +69,19 @@ function DocumentRow({
   doc,
   busy,
   onNewVersion,
+  onView,
   onSummarise,
   onDelete,
   onRollback,
 }: {
   doc: Document;
   busy: boolean;
-} & Pick<Props, 'onNewVersion' | 'onSummarise' | 'onDelete' | 'onRollback'>) {
+} & Pick<Props, 'onNewVersion' | 'onView' | 'onSummarise' | 'onDelete' | 'onRollback'>) {
   const status = docStatus(doc);
   const notices: Notice[] = doc.live?.notices ?? [];
   const pendingNewVersion = status === 'processing' && doc.latest.versionNo > 1;
+  const notReady = status !== 'ready';
+  const notReadyReason = 'Available once the document is ready';
 
   return (
     <li className="group rounded-lg px-2 py-2 hover:bg-stone-100/80">
@@ -103,13 +104,9 @@ function DocumentRow({
         <MenuButton
           label={`Actions for ${doc.name}`}
           items={[
+            { label: 'View', onSelect: () => onView(doc), disabled: notReady, reason: notReadyReason },
             { label: 'Upload new version', onSelect: () => onNewVersion(doc), disabled: busy },
-            {
-              label: 'Summarise',
-              onSelect: () => onSummarise(doc),
-              disabled: !isSearchable(doc),
-              hint: isSearchable(doc) ? undefined : 'Available once the document is ready',
-            },
+            { label: 'Summarise', onSelect: () => onSummarise(doc), disabled: notReady, reason: notReadyReason },
             { label: 'Delete', onSelect: () => onDelete(doc), danger: true, disabled: busy },
           ]}
           buttonClassName="h-7 w-7 -mr-1 text-stone-400 hover:bg-stone-200/80 hover:text-stone-800"

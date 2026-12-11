@@ -1,5 +1,6 @@
 'use client';
 
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { useEffect, useId, useRef } from 'react';
 
 type IconProps = { className?: string };
@@ -57,14 +58,6 @@ export const Icon = {
     svg(<path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6" />, className),
   ChevronDown: ({ className }: IconProps) => svg(<path d="M5.5 8l4.5 4.5L14.5 8" />, className),
   Back: ({ className }: IconProps) => svg(<path d="M12.5 4.5L7 10l5.5 5.5" />, className),
-  Search: ({ className }: IconProps) =>
-    svg(
-      <>
-        <circle cx="9" cy="9" r="5" />
-        <path d="M13 13l3.5 3.5" />
-      </>,
-      className,
-    ),
   Retry: ({ className }: IconProps) => svg(<path d="M4 10a6 6 0 1 0 2-4.5M4 3.5v3h3" />, className),
   Docs: ({ className }: IconProps) =>
     svg(<path d="M7 3.5h6l3 3v10H7zM13 3.5v3h3M4 6.5v10.5h9" />, className),
@@ -170,75 +163,136 @@ export function Button({
   );
 }
 
-/** Small popover menu. Closes on Escape, outside click, or choosing an item. */
+export type MenuItem = {
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  /** Shown under a disabled item, to say why. */
+  reason?: string;
+};
+
+/** A small actions menu (Radix): arrow keys, Escape, outside click, and it flips to stay on screen. */
 export function MenuButton({
   label,
   items,
-  align = 'right',
-  up = false,
+  side = 'bottom',
   buttonClassName,
   children,
 }: {
-  up?: boolean;
   label: string;
-  items: { label: string; onSelect: () => void; danger?: boolean; disabled?: boolean; hint?: string }[];
-  align?: 'left' | 'right';
+  items: MenuItem[];
+  side?: 'top' | 'bottom';
   buttonClassName?: string;
   children: React.ReactNode;
 }) {
-  const ref = useRef<HTMLDetailsElement>(null);
-  const close = () => {
-    if (ref.current) ref.current.open = false;
-  };
-
-  useEffect(() => {
-    function onDown(e: MouseEvent) {
-      if (ref.current?.open && !ref.current.contains(e.target as Node)) close();
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape' && ref.current?.open) {
-        close();
-        ref.current.querySelector('summary')?.focus();
-      }
-    }
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, []);
-
   return (
-    <details ref={ref} className="relative">
-      <summary
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger
         aria-label={label}
         title={label}
-        className={`flex cursor-pointer list-none items-center justify-center rounded-md [&::-webkit-details-marker]:hidden ${buttonClassName ?? 'h-8 w-8 text-stone-500 hover:bg-stone-200/70 hover:text-stone-800'}`}
+        className={`flex items-center justify-center rounded-md data-[state=open]:bg-stone-200/70 ${buttonClassName ?? 'h-8 w-8 text-stone-500 hover:bg-stone-200/70 hover:text-stone-800'}`}
       >
         {children}
-      </summary>
-      <div
-        role="menu"
-        className={`absolute z-30 ${up ? 'bottom-full mb-1' : 'mt-1'} min-w-48 overflow-hidden rounded-lg border border-stone-200 bg-white py-1 shadow-lg ${align === 'right' ? 'right-0' : 'left-0'}`}
-      >
-        {items.map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            role="menuitem"
-            disabled={item.disabled}
-            title={item.hint}
-            onClick={() => {
-              close();
-              item.onSelect();
-            }}
-            className={`block w-full px-3 py-2 text-left text-sm disabled:cursor-not-allowed disabled:opacity-40 ${item.danger ? 'text-red-700 hover:bg-red-50' : 'text-stone-800 hover:bg-stone-100'}`}
-          >
-            {item.label}
-          </button>
-        ))}
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          side={side}
+          align="end"
+          sideOffset={4}
+          collisionPadding={8}
+          className="z-50 min-w-48 overflow-hidden rounded-lg border border-stone-200 bg-white py-1 shadow-lg"
+        >
+          {items.map((item) => (
+            <DropdownMenu.Item
+              key={item.label}
+              disabled={item.disabled}
+              onSelect={item.onSelect}
+              className={`block w-full cursor-default px-3 py-2 text-left text-sm outline-none select-none data-disabled:cursor-not-allowed ${
+                item.danger
+                  ? 'text-red-700 data-highlighted:bg-red-50'
+                  : 'text-stone-800 data-highlighted:bg-stone-100'
+              }`}
+            >
+              <span className={item.disabled ? 'opacity-40' : undefined}>{item.label}</span>
+              {item.disabled && item.reason && <span className="block text-xs text-stone-500">{item.reason}</span>}
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+/**
+ * The right-hand panel for a passage or a document: a side panel on wide screens, a
+ * full-screen sheet on phones. Escape closes it; the heading takes focus when `focusKey` changes.
+ */
+export function SidePanel({
+  label,
+  title,
+  subtitle,
+  focusKey,
+  onClose,
+  bodyRef,
+  wide = false,
+  children,
+}: {
+  label: string;
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  focusKey: string;
+  onClose: () => void;
+  bodyRef?: React.RefObject<HTMLDivElement | null>;
+  wide?: boolean;
+  children: React.ReactNode;
+}) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, [focusKey]);
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      // An open menu or popover handles its own Escape (and marks it handled).
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open]')) onClose();
+    }
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <aside
+      aria-label={label}
+      className={`fixed inset-0 z-40 flex flex-col bg-white lg:static lg:z-auto lg:w-[28rem] lg:shrink-0 lg:border-l lg:border-stone-200 ${wide ? 'xl:w-[36rem]' : 'xl:w-[32rem]'}`}
+    >
+      <header className="flex items-start gap-2 border-b border-stone-200 px-4 py-3">
+        <button
+          type="button"
+          onClick={onClose}
+          className="-ml-1 flex h-8 items-center gap-1 rounded-md px-1.5 text-sm text-stone-600 hover:bg-stone-100 lg:hidden"
+        >
+          <Icon.Back className="h-4 w-4" /> Back
+        </button>
+        <div className="min-w-0 flex-1 lg:pt-0.5">
+          <h2 ref={headingRef} tabIndex={-1} className="truncate text-sm font-semibold text-stone-900 focus:outline-none">
+            {title}
+          </h2>
+          {subtitle}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={`Close ${label.toLowerCase()}`}
+          className="hidden h-8 w-8 items-center justify-center rounded-md text-stone-500 hover:bg-stone-100 hover:text-stone-800 lg:flex"
+        >
+          <Icon.Close className="h-4 w-4" />
+        </button>
+      </header>
+      <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+        {children}
       </div>
-    </details>
+    </aside>
   );
 }
