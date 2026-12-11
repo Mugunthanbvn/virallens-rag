@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { config } from '../src/config.js';
 import { REMOVED_ANSWER } from '../src/lib/documents.js';
 import { claimJob, processJob, processNextJob } from '../src/worker/worker.js';
-import { ownerQuery, resetDb, signedInAgent } from './helpers.js';
+import { app, ownerQuery, resetDb, signedInAgent } from './helpers.js';
 
 const H = { 'X-Requested-With': 'fetch' };
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -70,6 +70,14 @@ describe('upload checks', () => {
     }
     const list = await agent.get('/api/documents');
     expect(list.body.documents.map((d: { name: string }) => d.name)).toEqual(['data', 'readme', 'notes']);
+  });
+
+  it('keeps non-ASCII file names intact', async () => {
+    const { agent } = await signedInAgent('a@example.com');
+    const res = await upload(agent, 'Résumé – 東京 €.txt', 'Hello there.');
+    expect(res.status).toBe(201);
+    expect(res.body.document.name).toBe('Résumé – 東京 €');
+    expect(res.body.document.latest.filename).toBe('Résumé – 東京 €.txt');
   });
 
   it('detects the real type from the contents, not the name', async () => {
@@ -333,5 +341,70 @@ describe('privacy', () => {
     } finally {
       await c.end();
     }
+  });
+});
+
+describe('view document text', () => {
+  // One long paragraph: the splitter cuts it into pieces that overlap by one sentence.
+  const LONG = Array.from({ length: 120 }, (_, i) => `Clause ${i + 1} sets out rule number ${i + 1} of the policy.`).join(' ');
+
+  it('returns the live version in reading order, never an older version', async () => {
+    const { agent } = await signedInAgent('a@example.com');
+    const created = await upload(agent, 'policy.md', POLICY_V1);
+    const id = created.body.document.id;
+    await drainQueue();
+    let res = await agent.get(`/api/documents/${id}/text`);
+    expect(res.status).toBe(200);
+    expect(res.body.document).toMatchObject({ id, name: 'policy', versionNo: 1 });
+    expect(res.body.partial).toBe(false);
+    expect(res.body.sections.map((s: { body: string }) => s.body).join('\n')).toContain('14 days');
+
+    await upload(agent, 'policy.md', POLICY_V2, `/api/documents/${id}/versions`);
+    res = await agent.get(`/api/documents/${id}/text`);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('not_ready');
+
+    await drainQueue();
+    res = await agent.get(`/api/documents/${id}/text`);
+    expect(res.body.document.versionNo).toBe(2);
+    const text = res.body.sections.map((s: { body: string }) => s.body).join('\n');
+    expect(text).toContain('30 days');
+    expect(text).not.toContain('14 days');
+  });
+
+  it("another user's document looks exactly like a missing one", async () => {
+    const a = await signedInAgent('a@example.com');
+    const b = await signedInAgent('b@example.com');
+    const id = (await upload(a.agent, 'secret.md', POLICY_V1)).body.document.id;
+    await drainQueue();
+    const theirs = await b.agent.get(`/api/documents/${id}/text`);
+    const missing = await b.agent.get('/api/documents/00000000-0000-4000-8000-000000000000/text');
+    expect(theirs.status).toBe(404);
+    expect(theirs.body).toEqual(missing.body);
+    expect((await b.agent.get('/api/documents/not-a-uuid/text')).status).toBe(404);
+    expect((await request(app()).get(`/api/documents/${id}/text`)).status).toBe(401);
+  });
+
+  it('is gone once the document is deleted', async () => {
+    const { agent } = await signedInAgent('a@example.com');
+    const id = (await upload(agent, 'policy.md', POLICY_V1)).body.document.id;
+    await drainQueue();
+    expect((await agent.delete(`/api/documents/${id}`).set(H)).status).toBe(204);
+    expect((await agent.get(`/api/documents/${id}/text`)).status).toBe(404);
+  });
+
+  it('shows each sentence of a long paragraph once, though the stored pieces overlap', async () => {
+    const { agent } = await signedInAgent('a@example.com');
+    const id = (await upload(agent, 'long.txt', LONG)).body.document.id;
+    await drainQueue();
+    const stored = await ownerQuery('SELECT body FROM chunks WHERE document_id = $1 ORDER BY ord', [id]);
+    expect(stored.length).toBeGreaterThan(1);
+    const count = (text: string, s: string) => text.split(s).length - 1;
+    const storedText = stored.map((r) => r.body as string).join(' ');
+    expect(LONG.split(/(?<=\.) /).some((s) => count(storedText, s) > 1)).toBe(true);
+
+    const res = await agent.get(`/api/documents/${id}/text`);
+    const shown = res.body.sections.map((s: { body: string }) => s.body).join(' ');
+    expect(shown).toBe(LONG);
   });
 });

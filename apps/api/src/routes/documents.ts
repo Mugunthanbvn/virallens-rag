@@ -1,8 +1,10 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
+import { z } from 'zod';
 import { config } from '../config.js';
 import { withUser, type Db } from '../db/pool.js';
-import { blankAnswersForVersions, deleteDocument, loadDocuments, UUID_RE } from '../lib/documents.js';
+import { blankAnswersForVersions, deleteDocument, loadDocuments } from '../lib/documents.js';
+import { removeOverlaps, type Section } from '../lib/documentText.js';
 import { checkUpload, cleanFilename, MIME } from '../lib/files.js';
 import { HttpError, requireUser } from '../lib/http.js';
 import { namesLookAlike, stripExtension } from '../lib/names.js';
@@ -11,6 +13,8 @@ export const documentsRouter = Router();
 
 const upload = multer({
   storage: multer.memoryStorage(),
+  // Browsers send the file name as raw UTF-8 bytes without saying so; read it as UTF-8.
+  defParamCharset: 'utf8',
   limits: { fileSize: config.limits.maxFileBytes, files: 1, fields: 5 },
 }).single('file');
 
@@ -32,9 +36,9 @@ function receiveFile(req: Request, res: Response, next: NextFunction) {
 const notFound = () => new HttpError(404, 'not_found', 'Document not found.');
 
 function docId(req: Request): string {
-  const id = String(req.params.id);
-  if (!UUID_RE.test(id)) throw notFound();
-  return id;
+  const id = z.uuid().safeParse(req.params.id);
+  if (!id.success) throw notFound();
+  return id.data;
 }
 
 async function countUpload(db: Db, userId: string): Promise<void> {
@@ -181,6 +185,46 @@ documentsRouter.delete('/documents/:id', async (req, res) => {
     }
   }
   res.status(204).end();
+});
+
+/** Most sections one "View document" returns. A 300-page PDF is usually well under this. */
+export const VIEW_MAX_SECTIONS = 2000;
+
+/** The live version's text, as the app read it, in reading order. Never an older version. */
+documentsRouter.get('/documents/:id/text', async (req, res) => {
+  const userId = requireUser(req);
+  const documentId = docId(req);
+  const body = await withUser(userId, async (db) => {
+    const doc = await db.query<{ name: string; live_version_id: string | null; version_no: number | null; page_count: number | null }>(
+      `SELECT d.name, d.live_version_id, v.version_no, v.page_count
+       FROM documents d LEFT JOIN document_versions v ON v.id = d.live_version_id
+       WHERE d.id = $1`,
+      [documentId],
+    );
+    const d = doc.rows[0];
+    if (!d) throw notFound();
+    if (!d.live_version_id) throw new HttpError(409, 'not_ready', "This document can't be shown until it's ready.");
+    const { rows } = await db.query<{ id: string; label: string; kind: 'text' | 'table'; body: string; page_start: number | null; page_end: number | null }>(
+      `SELECT id::text AS id, label, kind, body, page_start, page_end FROM chunks
+       WHERE user_id = $1 AND document_id = $2 AND version_id = $3
+       ORDER BY ord, id LIMIT ${VIEW_MAX_SECTIONS + 1}`,
+      [userId, documentId, d.live_version_id],
+    );
+    const sections: Section[] = rows.slice(0, VIEW_MAX_SECTIONS).map((r) => ({
+      chunkId: r.id,
+      label: r.label,
+      kind: r.kind,
+      body: r.body,
+      pageStart: r.page_start,
+      pageEnd: r.page_end,
+    }));
+    return {
+      document: { id: documentId, name: d.name, versionNo: d.version_no!, pageCount: d.page_count },
+      sections: removeOverlaps(sections),
+      partial: rows.length > VIEW_MAX_SECTIONS,
+    };
+  });
+  res.json(body);
 });
 
 documentsRouter.get('/chunks/:chunkId', async (req, res) => {

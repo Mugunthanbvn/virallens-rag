@@ -126,5 +126,3 @@ export async function deleteDocument(db: Db, documentId: string): Promise<boolea
   await db.query('DELETE FROM documents WHERE id = $1', [documentId]); // cascades to versions and chunks
   return true;
 }
-
-export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

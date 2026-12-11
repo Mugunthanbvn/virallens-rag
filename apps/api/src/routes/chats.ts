@@ -1,8 +1,9 @@
 import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
 import { config } from '../config.js';
 import { withUser } from '../db/pool.js';
-import { HttpError, requireUser } from '../lib/http.js';
-import { AiGate, answerQuestion, startQuestion, type AskMode } from '../rag/ask.js';
+import { HttpError, parse, requireUser } from '../lib/http.js';
+import { AiGate, answerQuestion, startQuestion } from '../rag/ask.js';
 import {
   createChat,
   deleteChat,
@@ -15,26 +16,37 @@ import {
 
 export const chatsRouter = Router();
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function bad(message: string): HttpError {
-  return new HttpError(400, 'bad_request', message);
-}
-
 function chatIdParam(req: Request): string {
-  const id = String(req.params.id);
+  const id = z.uuid().safeParse(req.params.id);
   // A malformed id can't match any chat; answer 404 rather than letting Postgres reject it.
-  if (!UUID.test(id)) throw new HttpError(404, 'not_found', 'Chat not found.');
-  return id;
+  if (!id.success) throw new HttpError(404, 'not_found', 'Chat not found.');
+  return id.data;
 }
 
-function parseDocumentIds(v: unknown): string[] | null {
-  if (v === null) return null;
-  if (!Array.isArray(v) || v.length > 500 || !v.every((x) => typeof x === 'string' && UUID.test(x))) {
-    throw bad('documentIds must be a list of document ids, or null for all documents.');
-  }
-  return [...new Set(v as string[])];
-}
+const DOCUMENT_IDS = 'documentIds must be a list of document ids, or null for all documents.';
+const documentIds = z
+  .array(z.uuid({ error: DOCUMENT_IDS }), { error: DOCUMENT_IDS })
+  .max(500, { error: DOCUMENT_IDS })
+  .transform((ids) => [...new Set(ids)])
+  .nullable();
+
+const createBody = z.object({ documentIds: documentIds.default(null) });
+
+const TITLE = 'The title must be 1 to 200 characters.';
+const patchBody = z.object({
+  documentIds: documentIds.optional(),
+  title: z
+    .string({ error: TITLE })
+    .transform((t) => t.replace(/\s+/g, ' ').trim())
+    .pipe(z.string().min(1, { error: TITLE }).max(200, { error: TITLE }))
+    .optional(),
+});
+
+const messageBody = z.object({
+  text: z.string({ error: 'text must be a string.' }).default(''),
+  mode: z.enum(['ask', 'summarise'], { error: "mode must be 'ask' or 'summarise'." }).default('ask'),
+  documentId: z.unknown().optional(),
+});
 
 chatsRouter.get('/chats', async (req, res) => {
   const userId = requireUser(req);
@@ -43,8 +55,7 @@ chatsRouter.get('/chats', async (req, res) => {
 
 chatsRouter.post('/chats', async (req, res) => {
   const userId = requireUser(req);
-  const body = (req.body ?? {}) as { documentIds?: unknown };
-  const documentIds = body.documentIds === undefined ? null : parseDocumentIds(body.documentIds);
+  const { documentIds } = parse(createBody, req.body ?? {});
   res.status(201).json({ chat: await withUser(userId, (db) => createChat(db, userId, documentIds)) });
 });
 
@@ -63,14 +74,10 @@ chatsRouter.get('/chats/:id', async (req, res) => {
 chatsRouter.patch('/chats/:id', async (req, res) => {
   const userId = requireUser(req);
   const chatId = chatIdParam(req);
-  const body = (req.body ?? {}) as { documentIds?: unknown; title?: unknown };
+  const body = parse(patchBody, req.body ?? {});
   const changes: { documentIds?: string[] | null; title?: string } = {};
-  if (body.documentIds !== undefined) changes.documentIds = parseDocumentIds(body.documentIds);
-  if (body.title !== undefined) {
-    const title = typeof body.title === 'string' ? body.title.replace(/\s+/g, ' ').trim() : '';
-    if (!title || title.length > 200) throw bad('The title must be 1 to 200 characters.');
-    changes.title = title;
-  }
+  if (body.documentIds !== undefined) changes.documentIds = body.documentIds;
+  if (body.title !== undefined) changes.title = body.title;
   const chat = await withUser(userId, (db) => updateChat(db, chatId, changes));
   if (!chat) throw new HttpError(404, 'not_found', 'Chat not found.');
   res.json({ chat });
@@ -93,23 +100,15 @@ chatsRouter.delete('/chats/:id', async (req, res) => {
 chatsRouter.post('/chats/:id/messages', async (req: Request, res: Response) => {
   const userId = requireUser(req);
   const chatId = chatIdParam(req);
-  const body = (req.body ?? {}) as { text?: unknown; mode?: unknown; documentId?: unknown };
-
-  if (body.mode !== undefined && body.mode !== 'ask' && body.mode !== 'summarise') {
-    throw bad("mode must be 'ask' or 'summarise'.");
-  }
-  const mode: AskMode = body.mode === 'summarise' ? 'summarise' : 'ask';
-  if (body.text !== undefined && typeof body.text !== 'string') throw bad('text must be a string.');
-  const text = typeof body.text === 'string' ? body.text : '';
+  const { text, mode, documentId: rawDocumentId } = parse(messageBody, req.body ?? {});
   if (text.length > config.limits.maxQuestionChars) {
     throw new HttpError(400, 'too_long', `Questions can be at most ${config.limits.maxQuestionChars} characters.`);
   }
   let documentId: string | undefined;
   if (mode === 'summarise') {
-    if (typeof body.documentId !== 'string' || !UUID.test(body.documentId)) throw bad('documentId is required to summarise.');
-    documentId = body.documentId;
+    documentId = parse(z.uuid({ error: 'documentId is required to summarise.' }), rawDocumentId);
   } else if (!text.trim()) {
-    throw bad('Please type a question.');
+    throw new HttpError(400, 'bad_request', 'Please type a question.');
   }
 
   const gate = new AiGate();

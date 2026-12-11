@@ -6,14 +6,16 @@ The web app calls these through `/api` on its own origin (Next.js rewrites `/api
 
 **Errors** always look like `{ "error": { "code": "snake_case", "message": "Plain sentence for the user." } }`.
 
+Errors any JSON request can get: `400 invalid_json` (body is not valid JSON), `413 too_large` (JSON body over 100 KB), `400 bad_request` (a field is missing or has the wrong type or length; the message names the problem). A malformed id in the path answers `404 not_found`, as if it did not exist.
+
 **Auth:** an HTTP-only cookie named `sid` (SameSite=Lax). No session means `401`.
 
 ## Auth
 
 | Method and path | Body | Reply |
 |---|---|---|
-| `POST /api/auth/signup` | `{ email, password }` (password ≥ 10 chars) | `201 { user: { id, email } }`, sets cookie. `409 email_taken` |
-| `POST /api/auth/login` | `{ email, password }` | `200 { user }`, sets cookie. `401 bad_credentials`, `429 too_many_attempts` |
+| `POST /api/auth/signup` | `{ email, password }` (password ≥ 10 chars) | `201 { user: { id, email } }`, sets cookie. `400 invalid_input`, `400 weak_password`, `409 email_taken`, `429 too_many_attempts` (too many sign-ups from one address in 15 minutes), `503 signups_closed` (global daily cap) |
+| `POST /api/auth/login` | `{ email, password }` | `200 { user }`, sets cookie. `400 invalid_input`, `401 bad_credentials`, `429 too_many_attempts` |
 | `POST /api/auth/logout` | | `204` |
 | `GET /api/auth/me` | | `200 { user }` or `401` |
 | `DELETE /api/account` | | `204`. Deletes the user and everything they own |
@@ -55,9 +57,25 @@ type Notice = { kind: 'hidden_text' | 'ocr_unclear' | 'chart_not_read' | 'partia
 | `POST /api/documents/:id/versions` | multipart, field `file` | `201 { document }`. New version queued; the old one stops being used at once |
 | `POST /api/documents/:id/rollback` | | `200 { document }`. Only when `canRollback`: makes the newest older ready version live again and deletes the failed one |
 | `DELETE /api/documents/:id` | | `204`. Removes file, text, vectors, all versions, and blanks every answer that used them |
+| `GET /api/documents/:id/text` | | `200 { document: { id, name, versionNo, pageCount }, sections: Section[], partial }`. The live version's text in reading order (see below). `404 not_found`, `409 not_ready` while there is no live version |
 | `GET /api/chunks/:chunkId` | | `200 { chunk: { id, documentId, documentName, versionNo, label, body, pageStart, pageEnd, isLive } }` |
 
 Supported files: PDF, DOCX, TXT, MD, CSV. Max 25 MB, max 300 pages.
+
+`Section` shape, for `GET /api/documents/:id/text`:
+
+```ts
+type Section = {
+  chunkId: string;
+  label: string; // "Document name > Heading > Subheading" or "Document name > Page N"
+  kind: 'text' | 'table';
+  body: string; // plain text; the sentence repeated from the previous piece is removed
+  pageStart: number | null;
+  pageEnd: number | null;
+};
+```
+
+At most 2000 sections are returned; `partial` is true when the document has more.
 
 ## Chats
 
@@ -113,4 +131,4 @@ Stream lines:
 
 `mode: 'summarise'` with `documentId` summarises that one document (the "Summarise" button). The chat title is set from the first question (the user's own words, cut to 60 chars).
 
-Limits: question ≤ 2000 chars, daily question cap per user (`429 daily_limit`), global daily AI cap (`503 busy`).
+Limits: question ≤ 2000 chars (`400 too_long`), daily question cap per user (`429 daily_limit`), global daily AI cap (`503 busy`). An empty question, an unknown `mode`, or `summarise` without a valid `documentId` is `400 bad_request`.

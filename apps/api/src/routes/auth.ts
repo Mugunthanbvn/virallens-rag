@@ -89,6 +89,15 @@ function parseCredentials(body: unknown) {
 authRouter.post('/auth/signup', async (req, res) => {
   const { email, password } = parseCredentials(req.body);
   if (password.length < 10) throw new HttpError(400, 'weak_password', 'Use a password of at least 10 characters.');
+  // Per-address limit, so one client can't use up the global daily sign-up cap. Same
+  // 15-minute window as login, since auth_login_attempt prunes the shared table by window.
+  const { rows: limit } = await withAnon((db) =>
+    db.query<{ ok: boolean }>("SELECT auth_login_attempt($1, $2, interval '15 minutes') AS ok", [
+      `signup-ip:${req.ip ?? 'unknown'}`,
+      config.limits.signupsPerIpPer15Min,
+    ]),
+  );
+  if (!limit[0].ok) throw new HttpError(429, 'too_many_attempts', 'Too many sign-ups from this network. Please wait 15 minutes and try again.');
   const hash = await hashPassword(password);
   let userId: string | null;
   try {

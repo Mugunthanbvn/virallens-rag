@@ -1,5 +1,8 @@
 # One command: docker compose up --build   (then open http://localhost:3000)
-# Needs a .env file next to this one with GEMINI_API_KEY (see .env.example).
+# Needs a .env file next to this one (see .env.example) with AI_BASE_URL, AI_API_KEY,
+# AI_MODEL, AI_EMBEDDING_BASE_URL, AI_EMBEDDING_API_KEY and AI_EMBEDDING_MODEL.
+# Without AI_API_KEY the app runs with a fake AI. Ollama on this machine is reachable from
+# the api container at http://host.docker.internal:11434/v1/.
 
 services:
   db:
@@ -30,6 +33,20 @@ services:
       start_period: 30s
     networks: [internal]
 
+  # Runs the database migrations once, as the database owner, then exits. Only this
+  # service gets the owner's credentials; the long-running api never does.
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: ['node', '--import', 'tsx', 'src/db/migrate.ts']
+    environment:
+      MIGRATION_DATABASE_URL: postgres://postgres:postgres@db:5432/virallens
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+
   api:
     build:
       context: .
@@ -39,26 +56,35 @@ services:
         required: false
     environment:
       DATABASE_URL: postgres://app_user:app_user@db:5432/virallens
-      MIGRATION_DATABASE_URL: postgres://postgres:postgres@db:5432/virallens
       DOCLING_URL: http://docling:5001
       PORT: '4000'
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://localhost:4000/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    stop_grace_period: 30s
     depends_on:
       db:
         condition: service_healthy
       docling:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks: [internal, public]
 
   web:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
-    environment:
-      PORT: '3000'
-      HOSTNAME: 0.0.0.0
     ports:
       - '3000:3000'
-    depends_on: [api]
+    depends_on:
+      api:
+        condition: service_healthy
     networks: [public]
 
 networks:

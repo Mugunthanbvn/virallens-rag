@@ -1,11 +1,17 @@
 import request from 'supertest';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { config } from '../src/config.js';
 import { app, ownerQuery, resetDb, signedInAgent } from './helpers.js';
 
 const H = { 'X-Requested-With': 'fetch' };
 
 beforeEach(async () => {
   await resetDb();
+});
+
+afterEach(() => {
+  config.limits.signupsPerIpPer15Min = 10;
+  vi.restoreAllMocks();
 });
 
 describe('auth', () => {
@@ -87,5 +93,37 @@ describe('auth', () => {
     const { agent, user } = await signedInAgent('h@example.com');
     await ownerQuery("UPDATE sessions SET expires_at = now() - interval '1 minute' WHERE user_id = $1", [user.id]);
     expect((await agent.get('/api/auth/me')).status).toBe(401);
+  });
+
+  it('rate-limits sign-ups per address', async () => {
+    config.limits.signupsPerIpPer15Min = 2;
+    for (const email of ['i1@example.com', 'i2@example.com']) {
+      expect((await request(app()).post('/api/auth/signup').set(H).send({ email, password: 'long enough pw' })).status).toBe(201);
+    }
+    const blocked = await request(app()).post('/api/auth/signup').set(H).send({ email: 'i3@example.com', password: 'long enough pw' });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.code).toBe('too_many_attempts');
+    expect(await ownerQuery('SELECT 1 FROM users')).toHaveLength(2);
+  });
+
+  it('answers malformed or oversized JSON with a clean error and never logs the body', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const secret = 'my-secret-question-text';
+    const bad = await request(app())
+      .post('/api/auth/login')
+      .set(H)
+      .set('Content-Type', 'application/json')
+      .send(`{"email": "${secret}`);
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: { code: 'invalid_json', message: 'The request body is not valid JSON.' } });
+    expect(JSON.stringify(bad.body)).not.toContain(secret);
+
+    const big = await request(app())
+      .post('/api/auth/login')
+      .set(H)
+      .send({ email: 'x@example.com', password: secret.repeat(10_000) });
+    expect(big.status).toBe(413);
+    expect(big.body.error.code).toBe('too_large');
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(secret);
   });
 });

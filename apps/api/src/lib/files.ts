@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { fileTypeFromBuffer } from 'file-type';
 import { config } from '../config.js';
 import { HttpError } from './http.js';
@@ -21,11 +22,7 @@ const TEXT_EXTENSIONS: Record<string, FileKind> = { txt: 'txt', text: 'txt', md:
 
 /** Keeps a display-safe file name: no path, no control characters, bounded length. */
 export function cleanFilename(raw: string): string {
-  // Browsers send UTF-8 names; busboy may hand them over decoded as latin1.
-  let name = raw;
-  const asUtf8 = Buffer.from(raw, 'latin1').toString('utf8');
-  if (!asUtf8.includes('�') && Buffer.from(asUtf8, 'utf8').toString('latin1') === raw) name = asUtf8;
-  name = name.split(/[\\/]/).pop() ?? '';
+  let name = raw.split(/[\\/]/).pop() ?? '';
   name = name.replace(/[\u0000-\u001f\u007f]/g, '').trim();
   if (name.length > 200) {
     const ext = /\.[a-z0-9]{1,8}$/i.exec(name)?.[0] ?? '';
@@ -72,10 +69,6 @@ export async function checkUpload(bytes: Buffer, filename: string): Promise<{ ki
   const kind = TEXT_EXTENSIONS[extensionOf(filename)];
   if (!kind) throw unsupported();
   if (bytes.includes(0)) throw unsupported();
-  try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    throw new HttpError(415, 'unsupported_encoding', 'Text files must be saved as UTF-8.');
-  }
+  if (!isUtf8(bytes)) throw new HttpError(415, 'unsupported_encoding', 'Text files must be saved as UTF-8.');
   return { kind, pageCount: null };
 }
