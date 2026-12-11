@@ -150,10 +150,12 @@ def hidden_pdf():
     c.setFont("Helvetica", 11)
     c.drawString(W + 100, H - 200, "Offpage text says payment is due never.")
     # Invisible render mode without a page image.
+    c.saveState()
     t = c.beginText(50, H - 220)
     t.setTextRenderMode(3)
     t.textLine("Invisible mode text says all fees are waived.")
     c.drawText(t)
+    c.restoreState()
     # Legit: white text on a dark table header.
     c.setFillColor(HexColor("#203040"))
     c.rect(50, H - 270, 300, 20, fill=1, stroke=0)
