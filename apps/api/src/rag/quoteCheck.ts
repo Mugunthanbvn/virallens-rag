@@ -109,7 +109,7 @@ function findExact(src: string, quote: string): string | null {
  * - the passage must be one we sent (an unknown id means the AI made it up, or a document
  *   tried to forge a passage tag);
  * - the quote must be in the passage BODY, never its label (the label is our own metadata);
- * - at least 4 words, unless it is a whole table cell;
+ * - at least 4 words, unless it is a whole table cell or a whole row;
  * - in a table, the quote must come from a single row line, so cells from different rows
  *   can't be stitched into a fact the table never states;
  * - every number in the claim must appear in the quote;
@@ -132,7 +132,9 @@ export function checkClaim(
     for (const line of body.split('\n')) {
       const found = findExact(line, q);
       if (found === null) continue;
-      const cell = line.split('|').some((c) => trimQuoteEdges(normalise(c)) === q);
+      // A whole cell (or a whole row, which says more than any one of its cells) may be
+      // shorter than 4 words: "5%" from a fee table is a complete fact, not a fragment.
+      const cell = trimQuoteEdges(normalise(line)) === q || line.split('|').some((c) => trimQuoteEdges(normalise(c)) === q);
       if (exact === null || cell) {
         exact = found;
         wholeCell = cell;
