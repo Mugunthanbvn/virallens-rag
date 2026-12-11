@@ -1,0 +1,70 @@
+# One command: docker compose up --build   (then open http://localhost:3000)
+# Needs a .env file next to this one with GEMINI_API_KEY (see .env.example).
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: virallens
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d virallens']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [internal]
+
+  # Reads PDF and DOCX files (text, tables, OCR). Only the API can reach it, and it has
+  # no internet access, so a hostile file can't make it call out.
+  docling:
+    image: ghcr.io/docling-project/docling-serve-cpu:v1.42.0
+    environment:
+      DOCLING_SERVE_MAX_SYNC_WAIT: '600'
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fs http://localhost:5001/health || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks: [internal]
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://app_user:app_user@db:5432/virallens
+      MIGRATION_DATABASE_URL: postgres://postgres:postgres@db:5432/virallens
+      DOCLING_URL: http://docling:5001
+      PORT: '4000'
+    depends_on:
+      db:
+        condition: service_healthy
+      docling:
+        condition: service_healthy
+    networks: [internal, public]
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    environment:
+      PORT: '3000'
+      HOSTNAME: 0.0.0.0
+    ports:
+      - '3000:3000'
+    depends_on: [api]
+    networks: [public]
+
+networks:
+  internal:
+    internal: true
+  public: {}
+
+volumes:
+  dbdata: {}
