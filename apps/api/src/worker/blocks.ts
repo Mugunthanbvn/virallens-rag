@@ -29,7 +29,7 @@ export function notice(kind: Notice['kind'], pages: number[], extra = ''): Notic
   const sorted = [...new Set(pages)].sort((a, b) => a - b);
   const where = sorted.length ? pageList(sorted) : 'this file';
   const messages: Record<Notice['kind'], string> = {
-    hidden_text: `Hidden text was found on ${where} (for example white, tiny, invisible or off-page text). It was left out, so answers never use it.`,
+    hidden_text: `Hidden text was found ${sorted.length ? `on ${where}` : 'in this file'} (for example white, tiny, invisible or off-page text). It was left out, so answers never use it.`,
     ocr_unclear: `The scanned text on ${where} could not be read clearly. Answers may miss or misread it.`,
     chart_not_read: `${where[0].toUpperCase()}${where.slice(1)} has a chart or image that was not read.`,
     partial: `Some parts of this file could not be read.`,

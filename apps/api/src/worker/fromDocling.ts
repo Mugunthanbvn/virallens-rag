@@ -151,16 +151,20 @@ function nonEmpty(b: Block): boolean {
  */
 export function removeHiddenText(blocks: Block[], scans: PageScan[], notices: Notice[]): void {
   const pages: number[] = [];
+  let any = false;
   let unmatched = false;
   for (const scan of scans) {
     if (!scan.hidden.length) continue;
-    pages.push(scan.page);
+    any = true;
+    // page 0 = the file has no pages (Word): match hidden strings anywhere.
+    const anyPage = scan.page === 0;
+    if (!anyPage) pages.push(scan.page);
     for (const hiddenRaw of scan.hidden) {
       const hidden = squash(hiddenRaw);
       if (hidden.length < 3) continue;
       let found = false;
       for (const b of blocks) {
-        if (b.page !== scan.page && !(b.type === 'table' && b.rows.some((r) => r.page === scan.page))) continue;
+        if (!anyPage && b.page !== scan.page && !(b.type === 'table' && b.rows.some((r) => r.page === scan.page))) continue;
         if (b.type === 'table') {
           const fix = (cells: string[]) => cells.map((c) => {
             const out = removeOnce(c, hidden);
@@ -186,7 +190,7 @@ export function removeHiddenText(blocks: Block[], scans: PageScan[], notices: No
       }
     }
   }
-  if (pages.length) {
+  if (any) {
     notices.push(
       notice('hidden_text', pages, unmatched ? ' Some of it could not be separated from the visible text, so take care with answers from these pages.' : ''),
     );

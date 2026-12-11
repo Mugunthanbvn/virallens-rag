@@ -17,7 +17,7 @@ Open http://localhost:3000, sign up, upload a document and ask a question.
 
 Without a key the app still runs (sign-up, uploads, reading files, search), but answers show "couldn't get an answer from the AI service".
 
-**Tests** (no key needed; they use a fake AI): start Postgres with pgvector and Docling, then `cd apps/api && TEST_DB=virallens_test npx vitest run`. 94 tests cover privacy between users, versions, deletion, the quote check and reading real files.
+**Tests** (no key needed; they use a fake AI): start Postgres with pgvector and Docling, then `cd apps/api && TEST_DB=virallens_test npx vitest run`. 97 tests cover privacy between users, versions, deletion, the quote check and reading real files.
 
 ## How it works
 
@@ -29,7 +29,7 @@ Ask    ─► (rewrite follow-up) ─► search (meaning + keywords) ─► Gemi
 
 1. **Upload.** The file's real type is checked from its contents, not its name. Password-protected, broken and over-long files are refused with a clear message. The file is saved in Postgres and processed in the background.
 2. **Read.** [Docling](https://github.com/docling-project/docling) reads PDFs and Word files, including tables and scanned pages (OCR). TXT, Markdown and CSV are read directly.
-3. **Clean.** Hidden text (white, 1-point, off-page or invisible) is found with pdf.js and removed before anything reaches the AI, and the user is told which pages had it. Repeated headers and footers are dropped.
+3. **Clean.** Hidden text (white, 1-point, off-page or invisible) is removed before anything reaches the AI, and the user is told where it was. PDFs are checked with pdf.js; Word files are checked by reading their XML for hidden, white or tiny text. Repeated headers and footers are dropped.
 4. **Split.** Text is split at headings, paragraphs and table rows (about 350 tokens per piece). A table row is never cut in half, and the header row is repeated in every piece of a table. Each piece carries a label (document, section, page) that is kept apart from its text.
 5. **Search.** Meaning search (Gemini embeddings, pgvector) and keyword search (Postgres full text) are merged by rank (reciprocal rank fusion). Only each document's current version is searched.
 6. **Answer.** Gemini gets the question and the passages, wrapped as data. It must reply with a list of claims, each with a passage ID and a word-for-word quote.

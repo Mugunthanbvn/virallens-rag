@@ -7,6 +7,7 @@ import type { ParsedDocument } from './blocks.js';
 import { convertWithDocling, ParseError, ReaderUnavailableError } from './docling.js';
 import { doclingToBlocks } from './fromDocling.js';
 import { scanPdf } from './hiddenText.js';
+import { scanDocx } from './docxHidden.js';
 import { parseCsv, parseMd, parseTxt } from './plaintext.js';
 import { splitBlocks, type Piece } from './split.js';
 
@@ -65,8 +66,14 @@ export async function parseFile(kind: FileKind, bytes: Buffer, filename: string)
     return doclingToBlocks(result, scans);
   }
   if (kind === 'docx') {
+    let scans;
+    try {
+      scans = scanDocx(bytes);
+    } catch {
+      throw new ParseError('This Word file could not be read. It may be damaged.');
+    }
     const result = await convertWithDocling(bytes, filename);
-    return doclingToBlocks(result, null);
+    return doclingToBlocks(result, scans);
   }
   throw new ParseError('This file type is not supported.');
 }
