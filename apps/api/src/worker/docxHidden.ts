@@ -1,4 +1,5 @@
 import { inflateRawSync } from 'node:zlib';
+import { DOMParser, type Element, type Node } from '@xmldom/xmldom';
 import type { PageScan } from './hiddenText.js';
 
 /**
@@ -6,10 +7,13 @@ import type { PageScan } from './hiddenText.js';
  * returns hidden Word text as normal text, and because it really is in the document,
  * the quote check alone can't stop an AI from quoting it.
  *
- * A .docx is a zip of XML parts. A run of text (<w:r>) is hidden when its properties say:
- * - <w:vanish/> or <w:specVanish/> (Word's "hidden" font setting);
- * - a white or near-white colour, unless the run or its table cell has a non-white
- *   background (white text on a dark table header is legitimate);
+ * A .docx is a zip of XML parts. They are parsed as XML with namespaces, so attribute
+ * order, prefixes, spacing and empty-element forms can't hide a property from us. A run
+ * of text (<w:r>) is hidden when its properties say:
+ * - <w:vanish/> or <w:specVanish/> (Word's "hidden" font setting), unless switched off;
+ * - a white or near-white colour (or the theme's background colour), unless the run or
+ *   its table cell has a non-white background (white text on a dark table header is
+ *   legitimate);
  * - a size under 3 points (<w:sz w:val> is in half-points, so under 6).
  *
  * Not covered: hiding through a named character style. Returns one scan with page 0,
@@ -24,71 +28,100 @@ export function scanDocx(bytes: Buffer): PageScan[] {
   return [{ page: 0, hidden, visibleChars: 0, hasImage: false, fullPageImage: false }];
 }
 
+/** WordprocessingML namespaces: transitional (what Word writes) and strict. */
+const W_NS = new Set(['http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main']);
+
+const isW = (n: Node | null, name: string): n is Element =>
+  !!n && n.nodeType === 1 && (n as Element).localName === name && W_NS.has((n as Element).namespaceURI ?? '');
+
+/** The first child element <w:name> of `el`. */
+function child(el: Element | null | undefined, name: string): Element | undefined {
+  for (let n = el?.firstChild ?? null; n; n = n.nextSibling) if (isW(n, name)) return n;
+  return undefined;
+}
+
+/** The w:-namespaced attribute `name` (e.g. w:val), or null. */
+const attr = (el: Element | undefined, name: string): string | null =>
+  el ? el.getAttributeNS(el.namespaceURI, name) || null : null;
+
+/** The closest ancestor <w:name> of `el`. */
+function closest(el: Element, name: string): Element | undefined {
+  for (let n = el.parentNode; n; n = n.parentNode) if (isW(n, name)) return n;
+  return undefined;
+}
+
 function hiddenRuns(xml: string): string[] {
+  // Broken XML fails the file (closed, not open). Errors are thrown, never logged: the
+  // parser's default would print them, with document text, to the console.
+  const parser = new DOMParser({
+    locator: false,
+    onError: (level) => {
+      if (level !== 'warning') throw new Error('invalid Word XML');
+    },
+  });
+  const doc = parser.parseFromString(xml, 'text/xml');
   const out: string[] = [];
   // Hidden runs next to each other in one paragraph are joined, because Docling joins the
   // paragraph's runs into one string and an instruction is often split across runs.
-  for (const para of xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? []) {
-    let current = '';
-    for (const run of para.match(/<w:r[ >][\s\S]*?<\/w:r>/g) ?? []) {
-      const text = runText(run);
-      if (!text) continue;
-      if (isHidden(run, xml, xml.indexOf(para))) {
-        current += text;
-      } else if (current) {
-        out.push(current);
-        current = '';
-      }
-    }
+  let para: Element | undefined;
+  let current = '';
+  const flush = () => {
     if (current) out.push(current);
+    current = '';
+  };
+  const runs = doc.getElementsByTagNameNS('*', 'r');
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i];
+    if (!isW(run, 'r')) continue;
+    const p = closest(run, 'p');
+    if (p !== para) {
+      flush();
+      para = p;
+    }
+    const text = runText(run);
+    if (!text) continue;
+    if (isHidden(run)) current += text;
+    else flush();
   }
+  flush();
   return out.map((s) => s.trim()).filter((s) => s.length > 0);
 }
 
-function runText(run: string): string {
-  return [...run.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((m) => decodeXml(m[1])).join('');
+/** The run's own <w:t> text (not text of a text box nested inside it). */
+function runText(run: Element): string {
+  let text = '';
+  for (let n = run.firstChild; n; n = n.nextSibling) if (isW(n, 't')) text += n.textContent ?? '';
+  return text;
 }
 
-function isHidden(run: string, xml: string, paraAt: number): boolean {
-  const props = run.match(/<w:rPr>([\s\S]*?)<\/w:rPr>/)?.[1] ?? '';
-  if (/<w:(spec)?[vV]anish(\s*\/>|\s+w:val="(true|1|on)"\s*\/>)/.test(props)) return true;
-  const size = props.match(/<w:sz\s+w:val="(\d+)"/);
-  if (size && Number(size[1]) < 6) return true;
-  const colour = props.match(/<w:color\s+w:val="([0-9A-Fa-f]{6})"/)?.[1];
-  if (colour && nearWhite(colour)) {
-    const runFill = props.match(/<w:shd\b[^>]*w:fill="([0-9A-Fa-f]{6})"/)?.[1];
-    const highlighted = /<w:highlight\s+w:val="(?!none)/.test(props);
-    if (highlighted || (runFill && !nearWhite(runFill))) return false;
-    const cellFill = enclosingCellFill(xml, paraAt);
-    if (cellFill && !nearWhite(cellFill)) return false;
-    return true;
-  }
-  return false;
+/** A toggle property such as <w:vanish/>: on unless its w:val says off. */
+const isOn = (el: Element | undefined) => !!el && !['false', '0', 'off'].includes(attr(el, 'val') ?? 'true');
+
+function isHidden(run: Element): boolean {
+  const props = child(run, 'rPr');
+  if (!props) return false;
+  if (isOn(child(props, 'vanish')) || isOn(child(props, 'specVanish'))) return true;
+  const size = attr(child(props, 'sz'), 'val');
+  if (size !== null && Number(size) < 6) return true;
+  const colour = child(props, 'color');
+  const theme = attr(colour, 'themeColor');
+  if (!nearWhite(attr(colour, 'val')) && theme !== 'background1' && theme !== 'light1') return false;
+  // White text: visible only on a non-white background (the run's, or its table cell's).
+  if ((attr(child(props, 'highlight'), 'val') ?? 'none') !== 'none') return false;
+  if (darkFill(child(props, 'shd'))) return false;
+  const cell = closest(run, 'tc');
+  return !darkFill(child(child(cell, 'tcPr'), 'shd'));
 }
 
-/** The background fill of the table cell containing position `at`, if any. */
-function enclosingCellFill(xml: string, at: number): string | undefined {
-  const open = Math.max(xml.lastIndexOf('<w:tc>', at), xml.lastIndexOf('<w:tc ', at));
-  const close = xml.lastIndexOf('</w:tc>', at);
-  if (open < 0 || open < close) return undefined;
-  const cellProps = xml.slice(open, at).match(/<w:tcPr>([\s\S]*?)<\/w:tcPr>/)?.[1] ?? '';
-  return cellProps.match(/<w:shd\b[^>]*w:fill="([0-9A-Fa-f]{6})"/)?.[1];
-}
+const darkFill = (shd: Element | undefined) => {
+  const fill = attr(shd, 'fill');
+  return !!fill && /^[0-9A-Fa-f]{6}$/.test(fill) && !nearWhite(fill);
+};
 
-function nearWhite(hex: string): boolean {
+function nearWhite(hex: string | null): boolean {
+  if (!hex || !/^[0-9A-Fa-f]{6}$/.test(hex)) return false;
   const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
   return r >= 0xf0 && g >= 0xf0 && b >= 0xf0;
-}
-
-function decodeXml(s: string): string {
-  return s
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, n) => String.fromCodePoint(parseInt(n, 16)))
-    .replace(/&amp;/g, '&');
 }
 
 /** Minimal zip reader (central directory, stored or deflated entries). No extra package. */

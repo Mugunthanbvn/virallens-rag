@@ -6,7 +6,7 @@ import { KIND_BY_MIME, type FileKind } from '../lib/files.js';
 import type { ParsedDocument } from './blocks.js';
 import { convertWithDocling, ParseError, ReaderUnavailableError } from './docling.js';
 import { doclingToBlocks } from './fromDocling.js';
-import { scanPdf } from './hiddenText.js';
+import { scanPdf, type PageScan } from './hiddenText.js';
 import { scanDocx } from './docxHidden.js';
 import { parseCsv, parseMd, parseTxt } from './plaintext.js';
 import { splitBlocks, type Piece } from './split.js';
@@ -49,37 +49,32 @@ async function loadJob(job: Job): Promise<Loaded | null> {
   });
 }
 
+/** Files Docling reads, each with the check that finds its hidden text first. */
+const DOCLING_KINDS: Partial<Record<FileKind, { name: string; scan: (bytes: Buffer) => PageScan[] | Promise<PageScan[]> }>> = {
+  pdf: { name: 'PDF', scan: scanPdf },
+  docx: { name: 'Word file', scan: scanDocx },
+};
+
 /** Reads a file into blocks. Throws ParseError with a message safe to show the user. */
 export async function parseFile(kind: FileKind, bytes: Buffer, filename: string): Promise<ParsedDocument> {
   if (kind === 'txt' || kind === 'md' || kind === 'csv') {
     const text = bytes.toString('utf8');
     return kind === 'txt' ? parseTxt(text) : kind === 'md' ? parseMd(text) : parseCsv(text);
   }
-  if (kind === 'pdf') {
-    let scans;
-    try {
-      scans = await scanPdf(bytes);
-    } catch {
-      throw new ParseError('This PDF could not be read. It may be damaged.');
-    }
-    const result = await convertWithDocling(bytes, filename);
-    return doclingToBlocks(result, scans);
+  const reader = DOCLING_KINDS[kind];
+  if (!reader) throw new ParseError('This file type is not supported.');
+  let scans: PageScan[];
+  try {
+    scans = await reader.scan(bytes);
+  } catch {
+    throw new ParseError(`This ${reader.name} could not be read. It may be damaged.`);
   }
-  if (kind === 'docx') {
-    let scans;
-    try {
-      scans = scanDocx(bytes);
-    } catch {
-      throw new ParseError('This Word file could not be read. It may be damaged.');
-    }
-    const result = await convertWithDocling(bytes, filename);
-    return doclingToBlocks(result, scans);
-  }
-  throw new ParseError('This file type is not supported.');
+  const result = await convertWithDocling(bytes, filename);
+  return doclingToBlocks(result, scans);
 }
 
 async function embed(pieces: Piece[]): Promise<number[][]> {
-  const provider = await getProvider();
+  const provider = getProvider();
   const vectors: number[][] = [];
   for (let i = 0; i < pieces.length; i += EMBED_BATCH) {
     const batch = pieces.slice(i, i + EMBED_BATCH);
@@ -128,14 +123,25 @@ async function goLive(job: Job, loaded: Loaded, parsed: ParsedDocument, pieces: 
       await db.query("UPDATE document_versions SET status = 'replaced', lease_until = NULL WHERE id = $1", [job.version_id]);
       return 'replaced';
     }
-    for (let i = 0; i < pieces.length; i++) {
-      const p = pieces[i];
-      await db.query(
-        `INSERT INTO chunks (user_id, document_id, version_id, ord, label, body, kind, page_start, page_end, embedding)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [job.user_id, loaded.documentId, job.version_id, i, p.label, p.body, p.kind, p.pageStart, p.pageEnd, pgvector.toSql(vectors[i])],
-      );
-    }
+    // One statement for all pieces: the document stays locked for as short a time as possible.
+    await db.query(
+      `INSERT INTO chunks (user_id, document_id, version_id, ord, label, body, kind, page_start, page_end, embedding)
+       SELECT $1::uuid, $2::uuid, $3::uuid, t.ord, t.label, t.body, t.kind, t.page_start, t.page_end, t.embedding
+       FROM unnest($4::int[], $5::text[], $6::text[], $7::text[], $8::int[], $9::int[], $10::vector[])
+         AS t(ord, label, body, kind, page_start, page_end, embedding)`,
+      [
+        job.user_id,
+        loaded.documentId,
+        job.version_id,
+        pieces.map((_, i) => i),
+        pieces.map((p) => p.label),
+        pieces.map((p) => p.body),
+        pieces.map((p) => p.kind),
+        pieces.map((p) => p.pageStart),
+        pieces.map((p) => p.pageEnd),
+        vectors.map((v) => pgvector.toSql(v)),
+      ],
+    );
     await db.query(
       `UPDATE document_versions SET status = 'ready', error = NULL, lease_until = NULL, page_count = $2, notices = $3::jsonb
        WHERE id = $1`,

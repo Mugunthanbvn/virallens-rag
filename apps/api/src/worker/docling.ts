@@ -67,17 +67,25 @@ export async function convertWithDocling(bytes: Buffer, filename: string): Promi
 
   const deadline = Date.now() + TIMEOUT_MS;
   const base = config.doclingUrl.replace(/\/$/, '');
-  let taskId: string;
+  const unavailable = () => new ReaderUnavailableError('The document reader is not available right now. Please try again later.');
+  let submitted: Response;
   try {
-    const res = await fetch(`${base}/v1/convert/file/async`, {
+    submitted = await fetch(`${base}/v1/convert/file/async`, {
       method: 'POST',
       body: form,
       signal: AbortSignal.timeout(60_000),
     });
-    if (!res.ok) throw new Error(`docling submit ${res.status}`);
-    taskId = ((await res.json()) as { task_id: string }).task_id;
   } catch {
-    throw new ReaderUnavailableError('The document reader is not available right now. Please try again later.');
+    throw unavailable(); // network error or timeout
+  }
+  // 5xx (and 429, busy) is Docling's problem: retry later. Any other 4xx is this file's.
+  if (submitted.status >= 500 || submitted.status === 429) throw unavailable();
+  if (!submitted.ok) throw new ParseError('This file could not be read. It may be damaged.');
+  let taskId: string;
+  try {
+    taskId = ((await submitted.json()) as { task_id: string }).task_id;
+  } catch {
+    throw unavailable();
   }
 
   for (;;) {

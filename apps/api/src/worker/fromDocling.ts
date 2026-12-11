@@ -1,5 +1,5 @@
 import { notice, type Block, type Notice, type ParsedDocument, type TableRow } from './blocks.js';
-import { cleanInline, squash } from './clean.js';
+import { cleanInline, removeInvisible, squash } from './clean.js';
 import type { DoclingDoc, DoclingNode, DoclingResult, DoclingTable, DoclingText } from './docling.js';
 import type { PageScan } from './hiddenText.js';
 
@@ -162,19 +162,20 @@ export function removeHiddenText(blocks: Block[], scans: PageScan[], notices: No
     for (const hiddenRaw of scan.hidden) {
       const hidden = squash(hiddenRaw);
       if (hidden.length < 3) continue;
+      const pattern = looseMatch(hiddenRaw);
       let found = false;
       for (const b of blocks) {
         if (!anyPage && b.page !== scan.page && !(b.type === 'table' && b.rows.some((r) => r.page === scan.page))) continue;
         if (b.type === 'table') {
           const fix = (cells: string[]) => cells.map((c) => {
-            const out = removeOnce(c, hidden);
+            const out = removeOnce(c, pattern);
             if (out !== null) found = true;
             return out ?? c;
           });
           if (b.header) b.header = fix(b.header);
           for (const r of b.rows) r.cells = fix(r.cells);
         } else {
-          const out = removeOnce(b.text, hidden);
+          const out = removeOnce(b.text, pattern);
           if (out !== null) {
             b.text = out;
             found = true;
@@ -197,12 +198,20 @@ export function removeHiddenText(blocks: Block[], scans: PageScan[], notices: No
   }
 }
 
-/** Removes the first case/space-insensitive occurrence of `needle` (already squashed). */
-function removeOnce(text: string, needle: string): string | null {
-  const flat = squash(text);
-  const i = flat.indexOf(needle);
-  if (i < 0) return null;
-  // `flat` is `text` with spaces collapsed and trimmed; rebuild on the collapsed form.
-  const collapsed = text.replace(/\s+/g, ' ').trim();
-  return (collapsed.slice(0, i) + ' ' + collapsed.slice(i + needle.length)).replace(/\s+/g, ' ').trim();
+/**
+ * A pattern for `hidden` that ignores case and spacing. Built on the original string,
+ * not a lowercased copy: lowercasing can change a string's length (e.g. 'İ'), so an
+ * index found in a lowercased copy can point at the wrong place in the original.
+ */
+function looseMatch(hidden: string): RegExp {
+  const words = removeInvisible(hidden).trim().split(/\s+/).map(escapeRegExp);
+  return new RegExp(words.join('\\s+'), 'iu');
+}
+
+const escapeRegExp = (s: string) => s.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+
+/** Removes the first match of `pattern`, or returns null if there is none. */
+function removeOnce(text: string, pattern: RegExp): string | null {
+  if (!pattern.test(text)) return null;
+  return text.replace(pattern, ' ').replace(/\s+/g, ' ').trim();
 }

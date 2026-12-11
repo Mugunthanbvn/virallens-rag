@@ -1,9 +1,10 @@
 /**
- * Removes characters a reader can't see but an AI would read: zero-width characters,
- * bidi controls, soft hyphens and Unicode "tag" characters (U+E0000-E007F), which can
- * smuggle hidden instructions into otherwise normal-looking text.
+ * Removes characters a reader can't see but an AI would read: Unicode's whole
+ * "default ignorable" set. That covers zero-width characters, bidi controls, soft
+ * hyphens, the byte-order mark, variation selectors, Hangul fillers and Unicode "tag"
+ * characters (U+E0000-E007F), which can smuggle hidden instructions into normal text.
  */
-const INVISIBLE = /[­᠎​-‏‪-‮⁠-⁤⁦-⁩﻿]|[\u{E0000}-\u{E007F}]/gu;
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/gu;
 
 export function removeInvisible(s: string): string {
   return s.replace(INVISIBLE, '');
@@ -29,7 +30,10 @@ export function cleanInline(s: string): string {
   return removeInvisible(s).replace(/\s+/g, ' ').trim();
 }
 
-/** Text compared without case or spacing differences (used to match hidden strings). */
+/**
+ * Text compared without case, spacing or invisible-character differences (used to match
+ * hidden strings, which pdfjs and Word report with invisible characters still in them).
+ */
 export function squash(s: string): string {
-  return s.replace(/\s+/g, ' ').trim().toLowerCase();
+  return removeInvisible(s).replace(/\s+/g, ' ').trim().toLowerCase();
 }

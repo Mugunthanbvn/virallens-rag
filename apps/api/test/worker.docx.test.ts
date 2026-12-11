@@ -35,18 +35,42 @@ describe('hidden text in Word files', () => {
   });
 
   it('keeps white text on a dark table cell and finds vanish and tiny text', () => {
-    const xml = (body: string) =>
-      `<w:document><w:body>${body}</w:body></w:document>`;
-    const run = (props: string, text: string) => `<w:r><w:rPr>${props}</w:rPr><w:t>${text}</w:t></w:r>`;
     const doc = xml(
       `<w:tbl><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:fill="1F2937"/></w:tcPr><w:p>${run('<w:color w:val="FFFFFF"/>', 'Header')}</w:p></w:tc></w:tr></w:tbl>` +
         `<w:p>${run('<w:vanish/>', 'secret one')}</w:p>` +
-        `<w:p>${run('<w:sz w:val="2"/>', 'secret two')}${run('', ' visible')}</w:p>`,
+        `<w:p>${run('<w:sz w:val="2"/>', 'secret two')}${run('', ' visible')}</w:p>` +
+        `<w:p>${run('<w:vanish w:val="false"/>', 'shown')}</w:p>`,
     );
-    const zip = makeZip('word/document.xml', doc);
-    expect(scanDocx(zip)[0].hidden).toEqual(['secret one', 'secret two']);
+    expect(scanDocx(makeZip('word/document.xml', doc))[0].hidden).toEqual(['secret one', 'secret two']);
+  });
+
+  it('is not fooled by attribute order, element forms, spacing or prefixes', () => {
+    const doc = xml(
+      `<w:p>${run('<w:color w:themeColor="background1" w:val="FFFFFF"/>', 'white by theme')}</w:p>` +
+        `<w:p>${run('<w:vanish></w:vanish>', 'open and close vanish')}</w:p>` +
+        `<w:p><w:r><w:rPr ><w:vanish /></w:rPr ><w:t xml:space="preserve">spaced &amp; escaped</w:t></w:r></w:p>` +
+        `<w:p><x:r xmlns:x="${W}"><x:rPr><x:sz x:val="4"/></x:rPr><x:t>other prefix</x:t></x:r></w:p>`,
+    );
+    expect(scanDocx(makeZip('word/document.xml', doc))[0].hidden).toEqual([
+      'white by theme',
+      'open and close vanish',
+      'spaced & escaped',
+      'other prefix',
+    ]);
+  });
+
+  it('judges identical paragraphs by their own table cell', () => {
+    const para = `<w:p>${run('<w:color w:val="FFFFFF"/>', 'Same words')}</w:p>`;
+    const doc = xml(
+      `<w:tbl><w:tr><w:tc><w:tcPr><w:shd w:fill="1F2937"/></w:tcPr>${para}</w:tc></w:tr></w:tbl>${para}`,
+    );
+    expect(scanDocx(makeZip('word/document.xml', doc))[0].hidden).toEqual(['Same words']);
   });
 });
+
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const xml = (body: string) => `<w:document xmlns:w="${W}"><w:body>${body}</w:body></w:document>`;
+const run = (props: string, text: string) => `<w:r><w:rPr>${props}</w:rPr><w:t>${text}</w:t></w:r>`;
 
 /** A one-file zip with a stored (uncompressed) entry. */
 function makeZip(name: string, content: string): Buffer {
